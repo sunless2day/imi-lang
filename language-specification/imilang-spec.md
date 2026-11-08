@@ -31,13 +31,7 @@ let b: str = "hello";
 let a = b;   // logically independent; both remain valid
 ```
 
-#### Implementation note: reference counting and copy-on-write
-
-The interpreter does not need to eagerly duplicate heap data every time a `str` or array value is copied. Internally, heap-backed values are reference-counted, so multiple imi values may temporarily share the same allocation. Copying such a value normally only copies the reference and increments its reference count.
-
-This is an implementation optimization only; it does **not** change imi's surface semantics. When shared data is about to be mutated, the interpreter uses copy-on-write: if that allocation has more than one owner, it first makes a private copy for the value being changed, then performs the mutation. If there is only one owner, it can mutate the existing allocation directly. Nested arrays apply the same rule only along the path that is actually being changed.
-
-For example:
+Mutating a copy never affects the original:
 
 ```rust
 let a: array[int] = [1, 2, 3];
@@ -47,10 +41,6 @@ b.push(4);
 println("{}", len(a)); // 3
 println("{}", len(b)); // 4
 ```
-
-`a` and `b` may share storage immediately after `var b = a;`, but the first mutation of `b` separates the data as needed, so the observable result is exactly the same as if a full independent copy had been made at assignment time.
-
-User-defined function definitions are also stored behind reference-counted pointers internally so calling a function does not require cloning its parameter list, return type, and AST body on every call. This is not observable from imi code; functions are still not values or references in the language.
 
 ### Mutability belongs to the binding, not the data
 
@@ -76,12 +66,12 @@ A declaration in an inner scope may use the same name as a variable in an outer 
 
 ## 2. Primitive Types
 
-| Type    | Notes                       |
-| ------- | --------------------------- |
-| `int`   | Signed 64-bit integer       |
-| `float` | 64-bit floating-point value |
-| `str`   | Text                        |
-| `bool`  | `true` / `false`            |
+| Type    | Notes                                         |
+| ------- | --------------------------------------------- |
+| `int`   | Signed 64-bit integer                         |
+| `float` | 64-bit floating-point number, always finite   |
+| `str`   | Text: a sequence of Unicode characters        |
+| `bool`  | `true` / `false`                              |
 
 The language does not implicitly convert values between unrelated types. The single exception is `int` → `float`, described below.
 
@@ -95,7 +85,7 @@ The only implicit conversion in the language is `int` → `float`. It is applied
 * when an `int` is passed to a function parameter declared as `float`,
 * when an `int` is returned from a function declared to return `float`.
 
-The same coercion is recursive for arrays at typed boundaries. For example, an `array[int]` passed to a parameter of type `array[float]`, or returned from a function declared to return `array[float]`, is converted element-by-element to `array[float]`. The same rule applies through nested arrays.
+The same coercion is recursive for arrays at typed boundaries. For example, an `array[int]` assigned to an `array[float]` variable, passed to a parameter of type `array[float]`, or returned from a function declared to return `array[float]`, is converted element-by-element to `array[float]`. The same rule applies through nested arrays.
 
 No conversion ever happens in the other direction — a `float` is never implicitly narrowed to an `int`.
 
@@ -130,7 +120,7 @@ words[0][1] = "u";   // words is now ["cut", "dog"]
 ## 3. Arrays
 
 * Arrays are declared as `array[T]`, where `T` is `int`, `float`, `bool`, `str`, or another `array[T]`.
-* Arrays may be nested to any depth.
+* Arrays may be nested to any depth, up to the implementation's [nesting limit](#nesting-limit).
 * Arrays are homogeneous: every element must have the same type.
 * An array's element type is fixed when the array is created.
 * `let`-declared arrays are fully immutable, including their individual elements. They cannot be structurally modified and their elements cannot be written to.
@@ -151,9 +141,20 @@ When an array's type is inferred, every element must have the same type. The typ
 var x: array[int] = [];
 ```
 
-An empty array is compatible with any `array[T]` type, since it has no elements to contradict `T`.
+An untyped empty literal `[]` is compatible with any `array[T]` type, since it has no elements to contradict `T`. Once it is bound somewhere typed (a variable, a parameter, a return value, an array element), it takes on that type and keeps it, even while it stays empty. A typed empty array is therefore *not* compatible with every array type:
 
-This also applies to empty arrays nested inside an array literal. They are skipped when the element type is determined, and the remaining elements decide it:
+```rust
+var a: array[int] = [];   // fine, [] becomes an empty array[int]
+var b: array[str] = a;    // ERROR — a is an array[int], even though it is empty
+typeof(a)                 // "array[int]"
+
+fn names() -> array[str] {
+    return [];            // fine, [] becomes an empty array[str]
+}
+let n = names();          // n is array[str]
+```
+
+Untyped empty literals nested inside an array literal follow the same idea. They are skipped when the element type is determined, and the remaining elements decide it:
 
 ```rust
 var grid: array[array[int]] = [[], []]; // fine, the annotation gives the type
@@ -193,9 +194,32 @@ The following methods are available on `var` arrays:
 
 Calling these methods on a `let` array is an error.
 
+Methods may also be called on a temporary array, one that is not stored in any variable, such as an array literal or the result of a function call. The method runs on the temporary, its result is returned, and the changed array is then dropped:
+
+```rust
+let last = [1, 2, 3].pop();     // 3
+let first = make_list().remove(0);
+```
+
 Calling `.pop()` on an empty array is a runtime error.
 
-`.remove` with an out-of-bounds index is a runtime error. `push` takes exactly one argument; `pop` takes none.
+`.remove` with an out-of-bounds index is a runtime error. `push` and `remove` take exactly one argument, and `pop` takes none. Calling a method other than these three, or with the wrong number of arguments, is a [static error](#static-errors), reported before the program runs.
+
+### Equality
+
+Arrays support `==` and `!=`. Two arrays are equal when they have the same length and their elements are equal in order. Nested arrays are compared the same way, all the way down.
+
+* Element types must be comparable: the same type, or `int` against `float` (which compare numerically, as everywhere else). An untyped empty `[]` can be compared with any array. Comparing arrays whose element types don't fit is a runtime error, the same as comparing `1 == true` would be. This is decided by the arrays' types, not their contents: an empty `array[int]` and an empty `array[str]` can't be compared either, even though neither has an element to disagree with.
+* Arrays have no ordering. Using `<`, `>`, `<=`, or `>=` on arrays is a runtime error.
+* Comparing an array with a value that isn't an array is a runtime error.
+
+```rust
+[1, 2] == [1, 2]                 // true
+[[1], [2]] == [[1.0], [2.0]]     // true
+[] == [1]                        // false
+[1] == ["a"]                     // ERROR — array[int] and array[str] can't be compared
+[1] < [2]                        // ERROR — arrays have no ordering
+```
 
 ### Indexing
 
@@ -224,6 +248,10 @@ matrix[1].push(10);         // fine
 ```
 
 ## 4. Lexical Structure
+
+### Source text
+
+A source file is UTF-8 text. If it starts with a UTF-8 byte order mark, the mark is ignored.
 
 ### Identifiers
 
@@ -283,13 +311,17 @@ A numeric literal outside the representable range of `int` is a lexical error.
 
 Floating-point literals consist of decimal digits, a decimal point, and at least one digit after the decimal point.
 
+Both sides of the point need at least one digit: `1.` and `.5` are not float literals, and are syntax errors. Write `1.0` and `0.5` instead.
+
 ```text
 3.14
 0.5
 100.25
 ```
 
-Scientific notation is not supported.
+Scientific notation is not supported. A number immediately followed by a letter or `_`, such as `1e10` or `123abc`, is a lexical error rather than a number followed by an identifier.
+
+A floating-point literal too large to be represented as a finite `float` is a lexical error.
 
 ### String literals
 
@@ -310,7 +342,7 @@ An invalid escape sequence is an error.
 
 An unterminated string literal is an error.
 
-Strings may contain newline characters.
+Strings may contain newline characters. A line break inside a string literal is always a single newline (`\n`), whether the source file uses LF or CRLF line endings. An explicit `\r` escape is kept as written.
 
 ### Comments
 
@@ -319,6 +351,8 @@ Single-line comments begin with `//` and continue until the end of the line.
 Block comments begin with `/*` and end with `*/`.
 
 Block comments may be nested.
+
+A block comment that is still open at the end of the file is a lexical error, reported at the `/*` that opened it.
 
 ```rust
 // This is a comment.
@@ -338,7 +372,7 @@ Whitespace and comments have no effect on program execution.
 
 A source file may begin with a shebang line, such as `#!/usr/bin/env imi`.
 
-* `#!` must be the first two characters of the file, with no preceding whitespace, blank lines, comments, or byte order mark.
+* `#!` must be the first two characters of the file, with no preceding whitespace, blank lines, or comments. Only a byte order mark may come before it, since that is ignored (see [Source text](#source-text)).
 * The interpreter ignores everything from the initial `#!` up to the first newline (`\n`), or the end of the file if there is no newline. Both LF and CRLF line endings are supported.
 * The shebang still counts as line 1 when reporting errors; code on the following line starts at line 2.
 * `#!` elsewhere does not start a comment. Outside strings and comments, it is a lexical error.
@@ -384,8 +418,24 @@ The following rules apply:
 * Functions cannot access variables from the scope in which they were called.
 * Statements that are not block-shaped — declarations, assignments, expression statements, `return`, `break`, `continue` — must end with a semicolon. `if`, `while`, bare blocks, and function declarations are not semicolon-terminated.
 * Newlines are otherwise insignificant.
+* A lone `;` is an empty statement and does nothing. It is allowed anywhere a statement is, so a `;` after a block, as in `if c { ... };`, is fine too.
+* Assignments, including compound assignments like `x += 1`, are statements, not expressions. They produce no value, so `a = b = 3;` and `let x = (y = 1);` are syntax errors.
 
-Function names and variable names belong to separate namespaces.
+Function names and variable names belong to separate namespaces. A name followed by `(` always refers to a function, and any other use of a name always refers to a variable, so the two never collide:
+
+```rust
+fn f() -> int { return 1; }
+
+let f = 10;          // fine, a variable named f
+println("{}", f());  // calls the function: 1
+println("{}", f);    // reads the variable: 10
+```
+
+Since functions are not values (see [Functions](#9-functions)), `let g = f;` reads a *variable* named `f`, and is an error if there is none (a [static error](#static-errors), reported before the program runs).
+
+### Nesting limit
+
+How deeply code may be nested is *implementation-defined* (see [Implementation Limits](#implementation-limits)). Every nesting construct counts toward the same limit: parentheses, blocks, `else if` chains, array literals and array types, calls, and chains of operators or indexing. Going past the limit is an error reported before the program runs, never a crash. Anything within an implementation's limit must run without crashing it.
 
 ## 6. Scoping
 
@@ -396,6 +446,28 @@ Every `{ }` block — including `if`/`else`/`while` bodies and standalone blocks
 * Declaring a variable with `let` or `var` always creates a new binding in the current scope.
 * A declaration in an inner scope may use the same name as a variable in an outer scope. The inner variable then shadows the outer variable.
 * Redeclaring a variable name in the same scope is allowed. The new declaration replaces the previous binding with that name in that scope.
+* A name refers to the closest declaration that comes *before* it in the source. In `let x = x + 1;`, the `x` on the right is the outer `x` (or undeclared, if there is none), because the initializer is evaluated before the new `x` exists.
+* A `while` body is a fresh scope on every iteration. A variable declared in one iteration is gone in the next, and a `let a: int;` in the body is unassigned again at the start of each iteration.
+* Which declaration a name refers to is decided by the source alone, never by which branches run. A variable used where no declaration of it is visible (one that was never declared, or whose block has already ended) is therefore an error on every possible run, and it is reported before the program starts, even if that code would never execute (see [Static Errors](#static-errors)).
+
+```rust
+let c = true;
+if c {
+    let x = 1;
+}
+println("{}", x);    // ERROR before anything runs — x's block has ended, whatever c is
+```
+
+* Whether a variable has been *assigned* is a different question: it depends on which branches actually ran, so it is still checked at runtime, at the moment of each read (see [Variable Declarations](#1-variable-declarations)).
+
+```rust
+let c = false;
+let a: int;
+if c {
+    a = 1;
+}
+println("{}", a);    // ERROR at runtime, only because c was false
+```
 
 ```rust
 let x = 123;
@@ -438,7 +510,7 @@ fn test() {
 }
 ```
 
-This rule applies regardless of how deeply nested the call site is.
+This rule applies regardless of how deeply nested the call site is. Since it depends only on the source, the error above is reported before the program runs, even if `test` is never called.
 
 ## 7. Control Flow
 
@@ -483,6 +555,8 @@ and or not
 
 Logical operators are word-based only. The symbols `&&`, `||`, and `!` are not supported.
 
+The operands of `and`, `or` and `not` must be `bool`; anything else is a runtime error. Since `and` and `or` short-circuit (see [Evaluation order](#evaluation-order)), an operand that is never evaluated is never checked either: `true or 5` is `true`. The result of `and` and `or` is therefore always a `bool`.
+
 ### Arithmetic
 
 ```text
@@ -513,9 +587,11 @@ or                      (loosest)
 
 Postfix operations bind tighter than everything. Unary minus sits between `^` and `* / %` — looser than `^` (see [Unary negation](#unary-negation)), tighter than multiplication.
 
+A prefix operator (`-` or `not`) that appears where an operand is expected always starts that operand, even right after an operator that binds tighter than it: `2 ^ -1` is `2 ^ (-1)`, and `true == not false` is `true == (not false)`. Precedence only decides how far that operand reaches. The `-` in `2 ^ -1 ^ 2` reaches over `1 ^ 2`, since `^` binds tighter than unary minus, so the whole expression is `2 ^ -(1 ^ 2)`. The `not` in `a == not b and c` stops at `and`, since `and` binds looser than `not`, so the expression is `(a == (not b)) and c`.
+
 Exponentiation is right-associative: `2 ^ 3 ^ 2` is `2 ^ (3 ^ 2)`, i.e. `512`. All other binary operators are left-associative.
 
-Raising an `int` to a negative `int` exponent is a runtime error: `2 ^ -1` is rejected. Use floats for negative exponents — `2.0 ^ -1` evaluates to `0.5`.
+Raising an `int` to a negative `int` exponent is a runtime error: `2 ^ -1` is rejected. Use floats for negative exponents — `2.0 ^ -1` evaluates to `0.5`. This follows from the [rule above](#numeric-behavior): `int ^ int` always produces an `int`, and a negative exponent would need a fractional result, which an `int` can't hold.
 
 Parentheses override precedence as usual:
 
@@ -542,6 +618,27 @@ Use:
 ```
 
 instead.
+
+### Evaluation order
+
+Expressions are evaluated left to right. This matters whenever the parts have side effects, such as calls that print:
+
+* The two operands of a binary operator: left first, then right. This holds for `^` too, even though it groups right-to-left: in `f() ^ g() ^ h()`, the calls run in the order `f`, `g`, `h`.
+* The arguments of a call, the arguments of a method call, and the elements of an array literal: first to last.
+* An index chain such as `m[i()][j()]`: first the array being indexed (`m`), then each index in turn, and each index is applied as soon as it is evaluated. If `i()` is out of bounds, that is an error before `j()` runs.
+* An assignment to an index, `a[i()] = v();`, and its compound forms: the index first, then the value being assigned. Only after both is the index checked against the array (and, for a compound assignment, the current element read), so both see the array as the value left it. On a one-element array, `a[0] = a.pop();` is an out-of-bounds error, since the `pop` already emptied it, and with `var a = [5, 7];`, `a[0] += a.remove(0);` leaves `a` as `[12]`.
+
+`and` and `or` short-circuit. The right operand only runs when it can still change the result: `false and f()` never calls `f`, and neither does `true or f()`.
+
+```rust
+fn p(n: int) -> int {
+    print("{} ", n);
+    return n;
+}
+
+let x = p(1) + p(2) * p(3);   // prints: 1 2 3
+let a = [p(4), p(5)];         // prints: 4 5
+```
 
 ### Unary negation
 
@@ -575,10 +672,13 @@ Unary `-` cannot be applied directly to another unary `-`. Stacked signs such as
 2 - -3   // 5, a binary minus followed by a single unary minus
 ```
 
+Unlike unary minus, `not` may be stacked: `not not x` is allowed. (`--x` is rejected because it looks like the decrement operator of other languages, and `not not` has no such look-alike.)
+
 There is no unary `+` operator.
 
 ### Numeric behavior
 
+* The type of an arithmetic result depends only on the types of its operands, never on their values.
 * Arithmetic involving two `int` values produces an `int`.
 * `int / int` is integer division: the quotient is truncated toward zero. `5 / 2` is `2`, and `-7 / 2` is `-3`.
 * To obtain a `float` quotient, at least one operand must be a `float`: `5.0 / 2` is `2.5`.
@@ -586,22 +686,23 @@ There is no unary `+` operator.
 * `int` and `float` values may be mixed in arithmetic without an explicit conversion; the result is a `float`.
 * `+` concatenates two `str` values.
 * Adding a `str` to a number is an error.
-* `int` and `float` values may be compared with each other.
+* Values of two different types can't be compared, not even with `==` or `!=`: `"5" == 5` and `1 == true` are runtime errors, not `false`. The only exception is `int` against `float`.
+* `int` and `float` values may be compared with each other. The `int` is converted to a `float` first, the same promotion arithmetic uses, so `9007199254740993 == 9007199254740992.0` is `true`: the `int` has no exact `float` equivalent and rounds to that value.
 * `str` values support equality and inequality comparisons with other `str` values.
 * Ordering one `str` against another using `<`, `>`, `<=`, or `>=` is an error. Strings do not have lexicographic ordering.
-* Comparing a `str` against a number with `==` or `!=` is allowed and always produces `false` or `true`, respectively.
-* Ordering a `str` against a number using `<`, `>`, `<=`, or `>=` is an error.
 * `bool` values support equality and inequality comparisons.
 * Ordering `bool` values is not supported.
-* Division by zero is a runtime error.
-* Modulo by zero is a runtime error.
+* Division by zero is a runtime error, for `float` as well as `int` operands. `1.0 / 0.0` is an error, not infinity.
+* Modulo by zero is a runtime error, for `float` as well as `int` operands.
+* A `float` result that isn't a finite number is a runtime error: one too large in magnitude to represent (`10.0 ^ 400`), or one that isn't a real number at all (`(-9.0) ^ 0.5`). imi has no infinity or NaN, so every `float` value is a finite number.
+* Arrays support `==` and `!=` but no ordering (see [Equality](#equality)).
 
 ```rust
 let quotient = 5 / 2;        // 2
 let precise = 5.0 / 2;       // 2.5
 let joined = "foo" + "bar";  // "foobar"
 let a = 5 == 5.0;            // true
-let b = "5" == 5;            // false
+let b = "5" == 5;            // ERROR — a str and an int can't be compared
 let c = "5" < 5;             // ERROR
 ```
 
@@ -612,6 +713,16 @@ let c = "5" < 5;             // ERROR
 An arithmetic operation whose result cannot be represented by an `int` is a runtime error.
 
 Integer arithmetic does not wrap or saturate.
+
+Exponents follow the same rule: `1 ^ 4294967296` is `1` and `(-1) ^ 4294967297` is `-1`, since those results fit in an `int`, while `2 ^ 4294967296` is an overflow error.
+
+This includes division: the smallest `int`, `-9223372036854775808`, divided by `-1` would be `9223372036854775808`, which doesn't fit, so it is a runtime error. The same remainder, `-9223372036854775808 % -1`, is `0`. That is the true result, and it fits in an `int`, so it is not an error.
+
+```rust
+let min = -9223372036854775807 - 1;
+let q = min / -1;    // ERROR — integer overflow
+let r = min % -1;    // 0
+```
 
 ## 9. Functions
 
@@ -628,17 +739,20 @@ fn log_message(msg: str) {
 * A function may declare a return type using `->`.
 * A function without a declared return type produces `void` when called — a value meant only to be discarded. Assigning it to a variable or formatting it is a runtime error.
 * A function with a declared return type must return a value of that type.
-* Reaching the end of a function with a declared return type without returning is a runtime error.
-* Returning a value whose type does not match the declared return type after the allowed `int` → `float` promotion is a runtime error.
-* A bare `return;` is allowed only inside a function without a declared return type.
+* Reaching the end of a function with a declared return type without returning is a runtime error, reported at the function's declaration.
+* Returning a value whose type does not match the declared return type after the allowed `int` → `float` promotion is a runtime error, reported at that `return`.
+* A bare `return;` is allowed only inside a function without a declared return type, and `return` with a value only inside a function with one. A mismatch is a [static error](#static-errors), reported before the program runs, since both are visible in the source.
 * A bare `return;` exits the function immediately.
-* Calling a function with the wrong number of arguments is a runtime error.
+* Calling a function that doesn't exist (neither declared anywhere in the program nor a [built-in](#10-built-ins)) is a [static error](#static-errors), reported before the program runs.
+* Calling a function with the wrong number of arguments is a [static error](#static-errors), reported before the program runs: both the number of arguments and the number of parameters are visible in the source.
 * Calling a function with an argument whose type does not match the corresponding parameter after the allowed `int` → `float` promotion is a runtime error.
-* Function parameters and return values use the same `int` → `float` promotion rule as assignment and array writes. This also applies recursively through arrays. No other implicit conversion is performed at function boundaries.
+* Function parameters and return values use the same [`int` → `float` promotion](#the-int--float-promotion) as assignment and array writes. This also applies recursively through arrays. No other implicit conversion is performed at function boundaries.
 * Two parameters of the same function may not share a name; duplicates are a syntax error.
-* Arguments are passed by value from the language's point of view. Heap-backed argument values may share reference-counted storage internally until one copy is mutated; this sharing is not observable from imi code.
+* Parameters are mutable, like `var` bindings. Assigning to a parameter only changes the function's own copy, since arguments are passed by value.
+* Arguments are passed by value: the function gets its own independent copy, and changing it never affects the caller's value.
 * A function call is an expression and may be used anywhere an expression is allowed.
-* Recursion is supported. There is a fixed maximum call depth (currently 12,800 nested calls); exceeding it is a runtime error, not a crash.
+* Recursion is supported. The maximum call depth is *implementation-defined* (see [Implementation Limits](#implementation-limits)). Exceeding it is an error reported when it happens, not a crash.
+* If an implementation runs out of resources for nested calls before reaching that depth (possible when deeply nested function bodies recurse), that is also an error, not a crash.
 
 ```rust
 let result = add(1, 2) + 3;
@@ -648,6 +762,13 @@ fn add_two(a: float) -> float {
 }
 
 let promoted = add_two(10); // 10 is promoted to 10.0; result is float 12.0
+
+fn countdown(n: int) {
+    while n > 0 {
+        println("{}", n);
+        n -= 1;             // fine, parameters are mutable
+    }
+}
 
 fn ten() -> float {
     return 10;              // returned int is promoted to float 10.0
@@ -678,16 +799,26 @@ format
 len
 strslice
 sleep
-type
+typeof
 elapsed
 input
 parse
 exit
 fread
 fwrite
+round
+floor
+ceiling
+truncate
 ```
 
+`round`, `floor`, `ceiling` and `truncate` are reserved for built-ins planned for a future version. They aren't built-ins yet, so calling one is a [static error](#static-errors) like calling any other undeclared function, but no user function may use these names either.
+
 ## 10. Built-ins
+
+Every built-in except `print`, `println` and `format` takes a fixed number of arguments (`exit` takes zero or one). Calling a built-in with the wrong number of arguments is a [static error](#static-errors), reported before the program runs, even in code that never executes. An argument of the wrong *type* is still a runtime error.
+
+`print`, `println`, `sleep` and `fwrite` produce no usable value (`void`, the same as a function without a declared return type, see [Functions](#9-functions)). Using their result, for example by assigning it to a variable, is a runtime error. `exit` never returns at all.
 
 ### `print`
 
@@ -709,7 +840,13 @@ println(fmt, score);       // ERROR — first argument must be a literal, not a 
 println(score);            // ERROR — first argument must be a str literal
 ```
 
-The number of `{}` placeholders must exactly match the number of additional arguments.
+The number of `{}` placeholders must exactly match the number of additional arguments. Both counts are visible in the source, so a mismatch is a syntax error caught while parsing, even in a call that never runs. `{{` and `}}` escapes are not placeholders and don't count.
+
+```rust
+if false {
+    println("{} {}", 1);   // ERROR — 2 placeholders but 1 argument
+}
+```
 
 To print a literal `{` or `}`, write it doubled as `{{` or `}}`. Any other `{` or `}` is a syntax error caught while parsing, like the string-literal rule above. This includes braces with something inside them: values are always passed as arguments, never named inside the template.
 
@@ -728,7 +865,21 @@ println(fmt, args...)
 
 Works like `print`, but adds a newline after the formatted output.
 
-`float` values are rendered without a trailing `.0` — `println("{}", 2.0)` prints `2`, not `2.0`.
+`float` values are rendered as the shortest decimal number that reads back as exactly the same `float`, never in scientific notation, and without a trailing `.0` — `println("{}", 2.0)` prints `2`, not `2.0`. `-0.0` prints as `0`, since it is equal to `0.0` anyway.
+
+```rust
+println("{}", 0.1 + 0.2);    // 0.30000000000000004
+println("{}", 10.0 ^ 22);    // 10000000000000000000000
+println("{}", 0.0 * -1.0);   // 0
+```
+
+Arrays are rendered as their elements, separated by `,`, inside `[` and `]`. Nested arrays are rendered the same way, and strings inside arrays appear without quotes:
+
+```rust
+println("{}", [1, 2.5]);              // [1, 2.5]
+println("{}", [["a", "b"], ["c"]]);   // [[a, b], [c]]
+println("{}", [1.0, 2.0]);            // [1, 2]
+```
 
 ### `format`
 
@@ -759,7 +910,7 @@ len("hello")        // 5
 len([10, 20, 30])   // 3
 ```
 
-Calling `len` on any other type, or with an argument count other than 1, is a runtime error.
+Calling `len` on any other type is a runtime error. Calling it with an argument count other than 1 is a [static error](#static-errors).
 
 ### `strslice`
 
@@ -781,7 +932,7 @@ let rest = strslice(s, 6, len(s));  // "world"
 let empty = strslice(s, 3, 3);      // ""
 ```
 
-Calling `strslice` with the wrong argument types, or with an argument count other than 3, is a runtime error.
+Calling `strslice` with the wrong argument types is a runtime error. Calling it with an argument count other than 3 is a [static error](#static-errors).
 
 ### `sleep`
 
@@ -793,12 +944,12 @@ Pauses execution for the specified number of seconds.
 
 The argument may be an `int` or `float`.
 
-The duration must be zero or positive. A negative value, or one too large to represent as a duration, is a runtime error.
+The duration must be zero or positive; a negative value is a runtime error. The longest possible duration is *implementation-defined* (see [Implementation Limits](#implementation-limits)), and a longer one is a runtime error too.
 
-### `type`
+### `typeof`
 
 ```text
-type(value)
+typeof(value)
 ```
 
 Returns the type name of the supplied value as a `str`. For arrays, this includes the inner element type.
@@ -806,12 +957,22 @@ Returns the type name of the supplied value as a `str`. For arrays, this include
 Examples:
 
 ```rust
-type(5)                   // "int"
-type(5.0)                 // "float"
-type("hello")             // "str"
-type(true)                // "bool"
-type([1, 2, 3])           // "array[int]"
-type([[1.0], [2.0]])      // "array[array[float]]"
+typeof(5)                 // "int"
+typeof(5.0)               // "float"
+typeof("hello")           // "str"
+typeof(true)              // "bool"
+typeof([1, 2, 3])         // "array[int]"
+typeof([[1.0], [2.0]])    // "array[array[float]]"
+```
+
+An empty array answers with the type it was given: after `var a: array[int] = [];`, `typeof(a)` is `"array[int]"`. An untyped empty literal has no element type yet, so `typeof([])` (and `typeof([[], []])`) is a runtime error. `typeof()` of a `void` value, such as the result of a function without a return type, is also a runtime error.
+
+```rust
+typeof([[1], []])         // "array[array[int]]", the [1] decides the type
+typeof([])                // ERROR — the element type is unknown
+
+fn g() {}
+typeof(g())               // ERROR — g() produces no value
 ```
 
 ### `elapsed`
@@ -845,6 +1006,8 @@ The argument must be a `str`.
 
 The returned `str` has all trailing newline and carriage-return characters removed — other leading or trailing whitespace the user typed is preserved.
 
+If standard input has already reached its end (for example, it is a file that has been fully read, or the user pressed Ctrl-D), `input` returns `""`.
+
 ```rust
 let name = input("What is your name? ");
 println("Hello, {}!", name);
@@ -858,30 +1021,30 @@ parse(value)
 
 Attempts to convert a `str` into the most specific type it looks like, in this order:
 
-1. If the text parses as an `int` (an optional leading `-` or `+` is allowed), returns an `int`.
-2. Otherwise, if the text contains a `.`, and Rust's `f64` parser accepts it, returns a `float`. This includes ordinary decimal notation and scientific notation such as `"1.5e4"`.
+1. If the text is an optional `-` followed by one or more digits, and the value fits in an `int`, returns an `int`.
+2. Otherwise, if the text is an optional `-` followed by one or more digits, a `.`, and one or more digits, and the value is a finite `float`, returns a `float`.
 3. Otherwise, if the text is exactly `"true"` or `"false"`, returns the corresponding `bool`.
 4. Otherwise, returns the original `str` unchanged.
 
-Scientific notation here is a property of the `parse` built-in, not of imi's numeric literal syntax. Source literals such as `1.5e4` are still not accepted by the lexer. Also, the current `parse` implementation only attempts float parsing when the string contains a decimal point, so `parse("1.5e4")` returns the `float` value `15000.0`, while `parse("1e4")` falls back to the original `str`.
+These are the same forms imi accepts for number literals in source code (see [Integer literals](#integer-literals) and [Floating-point literals](#floating-point-literals)), plus an optional leading `-`. Nothing else is accepted: no leading `+`, no whitespace around the number, no scientific notation, and no `.5` or `5.`. A number too large for its type also falls back to the `str`.
 
 `parse` never raises an error on unparseable input; it falls back to returning the input string as-is. Combined with a declared type, an unexpected shape surfaces as an ordinary type-mismatch runtime error instead:
 
 ```rust
 let age: int = parse(input("Enter your age: "));   // runtime error if the input isn't a whole number
-let sci = parse("1.5e4");                         // 15000.0 (float)
-let raw_sci = parse("1e4");                       // "1e4" (str) — no decimal point, so float parsing is not attempted
+let half = parse("-0.5");                          // -0.5 (float)
+let sci = parse("1.5e4");                          // "1.5e4" (str), scientific notation isn't accepted
 let raw = parse("hello");                          // "hello" (str), no error
 ```
 
-Since `parse`'s result type depends on the shape of the input, `type()` can be used to check what it actually returned before relying on it — useful when the expected type isn't known ahead of time, or to detect the str-fallback case:
+Since `parse`'s result type depends on the shape of the input, `typeof()` can be used to check what it actually returned before relying on it — useful when the expected type isn't known ahead of time, or to detect the str-fallback case:
 
 ```rust
 let value = parse(input("Enter a value: "));
-if type(value) == "str" {
+if typeof(value) == "str" {
     println("Could not parse '{}' as a number or bool.", value);
 } else {
-    println("Parsed as {}: {}", type(value), value);
+    println("Parsed as {}: {}", typeof(value), value);
 }
 ```
 
@@ -952,9 +1115,17 @@ fwrite("output.txt", "oops", "w");             // ERROR, 'w' is not a valid mode
 
 ## 11. Errors
 
-Errors fall into three categories depending on which stage of the interpreter detects them: the lexer, the parser, or the evaluator. This distinction matters for anyone implementing the language, not just for users — a lexical or syntax error must be detected before a single statement runs, even in code that would never actually execute (an unreachable branch, a function that's never called), while a runtime error can only be detected once the relevant expression or statement is actually evaluated, since it depends on values that only exist during execution.
+Errors fall into four categories: lexical, syntax, static, and runtime errors. The categories describe *when* an error is reported, not how an implementation finds it. This distinction matters for anyone implementing the language, not just for users — a lexical, syntax, or static error must be reported before a single statement runs, even in code that would never actually execute (an unreachable branch, a function that's never called), while a runtime error can only be reported once the relevant expression or statement is actually evaluated, since it depends on values that only exist during execution.
 
-All errors report the line and column at which the relevant construct occurs, whenever that information is available.
+When a program has errors of several categories, they are reported in this order: lexical errors first, then syntax errors, then static errors. A syntax error is reported even if a static error comes earlier in the file.
+
+Separately from these four categories, every implementation has limits on how deeply code may nest and how deeply calls may recurse. Exceeding them is an error too (see [Implementation Limits](#implementation-limits)).
+
+All errors report the line and column at which the relevant construct occurs, whenever that information is available. Lines and columns are counted from 1, and columns count characters (Unicode scalar values), the same unit as [string indexing](#string-indexing), not bytes.
+
+A program reports at most one error. An implementation stops at the first error it finds: by category, in the order above, and within a category at the one that comes first in the source (duplicate function names are the exception, see [Static Errors](#static-errors)). A runtime error is reported when it happens, and any output the program printed before it stays printed.
+
+An error is written to standard error, and the process then exits with status `1`. The exact wording of error messages is *implementation-defined*, but every message must say what went wrong, along with the line and column.
 
 ### Lexical Errors
 
@@ -963,15 +1134,18 @@ Detected while turning source text into tokens, before parsing begins.
 * A character that doesn't start any valid token.
 * Outside strings, comments, and the initial [shebang](#shebang), a `!` not immediately followed by `=` — `!=` is the only valid operator containing `!` (see [Logical](#logical)).
 * A numeric literal with more than one decimal point.
+* A numeric literal immediately followed by a letter or `_`, such as `1e10` (scientific notation is not supported) or `123abc`.
 * An integer literal outside the range of a signed 64-bit integer.
+* A floating-point literal too large to be a finite `float` (see [Floating-point literals](#floating-point-literals)).
 * An invalid escape sequence inside a string literal (see [String literals](#string-literals) for the supported set).
 * An unterminated string literal.
+* An unterminated block comment (see [Comments](#comments)).
 
 ### Syntax Errors
 
 Detected while parsing, before execution begins.
 
-Most syntax errors share one shape: the parser expected a specific token at a specific position and found something else — a missing `;`, `(`, `)`, `{`, `}`, `[`, `]`, `:`, or identifier. These aren't enumerated individually here, since they follow directly from the grammar this document describes — any conforming parser produces the same set purely by implementing that grammar.
+Most syntax errors share one shape: the parser expected a specific token at a specific position and found something else — a missing `;`, `(`, `)`, `{`, `}`, `[`, `]`, `:`, or identifier. These aren't enumerated individually here, since they follow directly from the [grammar](#12-grammar) — any conforming parser produces the same set purely by implementing that grammar.
 
 Beyond that generic case, the following are also syntax errors — including several that sound semantic but are deliberately caught before execution rather than during it:
 
@@ -983,9 +1157,26 @@ Beyond that generic case, the following are also syntax errors — including sev
 * A variable declaration with neither a type annotation nor an initializer (see [Variable Declarations](#1-variable-declarations)) — note that despite living among otherwise runtime-checked type rules, this specific check is a syntax error.
 * An assignment target that is not a variable or an index expression (e.g. `5 = 3;`).
 * Chained comparison operators (see [Comparisons](#comparisons)).
+* A trailing comma in an argument list, a parameter list, or an array literal, such as `f(1,)` or `[1, 2,]` (see [Grammar](#12-grammar)).
 * Stacked unary minus, such as `--x` (see [Unary negation](#unary-negation)).
 * The first argument to `print`, `println`, or `format` not being a string literal (see [`print`](#print)) — checked against the argument's syntactic shape, not its runtime type, so a `str`-typed variable in that position is still rejected.
 * A `{` or `}` in that string literal that is not part of a `{}` placeholder or a `{{`/`}}` escape (see [`print`](#print)).
+* A `print`, `println`, or `format` call whose number of `{}` placeholders doesn't match the number of additional arguments (see [`print`](#print)).
+
+### Static Errors
+
+Errors in a syntactically valid program that can be found from the source text alone: names that don't refer to any declaration (see [Scoping](#6-scoping)), calls that don't match what they call, and `return` statements that don't match their function. They are reported before execution begins. These depend only on the source text, so they are exact: anything reported here would fail on every possible run of the program, whatever its input. How an implementation finds them is up to it — for example, in a separate pass over the program before running it, or while parsing — as long as they are reported before the first statement runs.
+
+* Using — reading or assigning to — a variable with no visible declaration. This includes a variable whose block has already ended, a top-level variable used inside a function (see [Function scope](#function-scope)), and a variable used in its own initializer with no outer declaration of the same name (`let x = x + 1;`).
+* Calling a function that is neither declared anywhere in the program nor a built-in.
+* Calling a function or built-in with the wrong number of arguments (see [Functions](#9-functions) and [Built-ins](#10-built-ins)).
+* Calling a method other than `push`, `pop` or `remove`, or calling one of them with the wrong number of arguments (see [Methods](#methods)).
+* A bare `return;` inside a function with a declared return type, or `return` with a value inside a function without one (see [Functions](#9-functions)).
+* Two top-level functions sharing the same name.
+
+Duplicate function names are checked first, so they are reported even if another static error appears earlier in the file.
+
+Reading a variable that is declared but not yet assigned is *not* a static error. Whether it has been assigned depends on which branches ran, so it stays a [runtime error](#runtime-errors).
 
 ### Runtime Errors
 
@@ -993,31 +1184,28 @@ Detected during execution, once the relevant expression or statement actually ru
 
 **Variables and assignment**
 * reading a variable before it has been assigned a value,
-* reading or assigning to an undeclared variable,
 * assigning a value of the wrong type to a variable,
 * modifying a `let` variable after it has been initialized.
 
 **Functions** (see [Functions](#9-functions) for the exact rules)
-* calling an undeclared function,
-* calling a function with the wrong number of arguments, or with an argument of the wrong type,
-* a function with a declared return type reaching its end without returning, or returning a value of the wrong type,
-* a function without a declared return type returning a value,
-* two top-level functions sharing the same name — checked once, before any statement executes, rather than at the individual call site,
-* exceeding the maximum recursion depth.
+* calling a function with an argument of the wrong type,
+* a function with a declared return type reaching its end without returning, or returning a value of the wrong type.
 
 **Arithmetic and comparison**
 * division or modulo by zero,
 * a negative exponent applied to an `int` (see [Numeric behavior](#numeric-behavior)),
-* an `int` exponent too large to represent,
-* integer overflow in `+`, `-`, `*`, or `^`,
+* a `float` result that is not a finite number (see [Numeric behavior](#numeric-behavior)),
+* integer overflow in `+`, `-`, `*`, `/`, or `^` (for `/`, only the smallest `int` divided by `-1`),
 * adding a `str` to a non-`str`,
 * ordering one `str` against another with `<`, `>`, `<=`, or `>=`,
-* ordering a `str` against a number with `<`, `>`, `<=`, or `>=` (equality is allowed and always `false`, see [Numeric behavior](#numeric-behavior)),
+* comparing a `str` with a number, with any comparison operator including `==` and `!=` (see [Numeric behavior](#numeric-behavior)),
 * ordering `bool` values with anything other than `==`/`!=`,
+* ordering arrays with `<`, `>`, `<=`, or `>=`, or comparing two arrays whose element types can't be compared (see [Equality](#equality)),
 * applying arithmetic or comparison to two otherwise incompatible types.
 
 **Control flow**
 * using a value where a `bool` condition is required (`if`/`while`),
+* a non-`bool` operand of `and`, `or` or `not` that actually gets evaluated (see [Logical](#logical)),
 * using a `void` value where a real value is required.
 
 **Arrays**
@@ -1026,7 +1214,6 @@ Detected during execution, once the relevant expression or statement actually ru
 * pushing, or index-assigning, a value of the wrong type into an array,
 * popping from an empty array,
 * removing at an out-of-bounds index,
-* calling an unknown method on an array,
 * structurally modifying, or writing to an index of, a `let` array.
 
 **Strings** (see [String Indexing](#string-indexing) for the exact rules)
@@ -1034,16 +1221,90 @@ Detected during execution, once the relevant expression or statement actually ru
 * indexing into a character — only the last index in a chain may land on a `str`,
 * assigning something other than a single one-character `str` to a string index,
 * using compound assignment on a string index,
-* calling a method on a `str` — arrays have methods, strings don't,
+* calling `push`, `pop` or `remove` on a `str` — arrays have methods, strings don't (any other method name is a [static error](#static-errors)),
 * writing to an index of a `let` string.
 
 **Indexing in general**
 * indexing a value that is neither an array nor a string.
 
 **Built-ins**
-* sleeping for a negative or unrepresentably large duration,
-* an `exit` code outside `0`–`255`.
-* an `fwrite` mode that isn't `"o"` or `"a"`.
+* sleeping for a negative duration, or for longer than the implementation allows (see [Implementation Limits](#implementation-limits)),
+* an `exit` code outside `0`–`255`,
+* an `fwrite` mode that isn't `"o"` or `"a"`,
+* `typeof()` of an untyped empty array literal, or of a `void` value.
 
 **Environment**
 * an underlying I/O failure unrelated to program logic — e.g. `input()` failing to read or flush its prompt, or `fread`/`fwrite` failing to read or write a file. These can occur even in a program with no bugs, since they stem from the surrounding environment rather than anything the program did. `print`/`println` deliberately ignore stdout write/flush failures rather than turning them into runtime errors.
+
+### Implementation Limits
+
+Some limits depend on the machine and on how the language is implemented, so the specification doesn't fix them. They are *implementation-defined*: each implementation chooses its own values and must document them. Whatever the values, reaching a limit is always an error with a message, never a crash.
+
+* **Nesting depth** (see [Nesting limit](#nesting-limit)). Code nested deeper than the implementation's limit is rejected before the program runs. Like a syntax error, it's reported before any static error. It isn't a syntax error, though: the code itself is valid imi, the implementation just can't handle that much nesting.
+* **Sleep duration** (see [`sleep`](#sleep)). A `sleep` longer than the implementation's maximum duration is a runtime error, reported when that call runs.
+* **Call depth** (see [Functions](#9-functions)). Exceeding the implementation's maximum call depth, or running out of resources for nested calls before reaching it, is reported at the moment it happens while the program runs, since it depends on values (the same recursive function may stay well within the limit for one input and exceed it for another).
+
+## 12. Grammar
+
+This is the complete syntax of imi, written in EBNF. A program is valid syntax exactly when it can be derived from `program` below. The restrictions listed after the grammar also apply.
+
+Notation: `"..."` is a token written exactly as shown, `|` separates alternatives, `[ x ]` means `x` is optional, `{ x }` means `x` may appear zero or more times, and `( ... )` groups. `IDENT`, `INT`, `FLOAT` and `STRING` are the tokens described in [Lexical Structure](#4-lexical-structure). Whitespace and comments may appear between any two tokens and are otherwise ignored.
+
+```text
+program        = { top_level } ;
+top_level      = fn_decl | statement ;
+
+fn_decl        = "fn" IDENT "(" [ param { "," param } ] ")" [ "->" type ] block ;
+param          = IDENT ":" type ;
+type           = "int" | "float" | "str" | "bool" | "array" "[" type "]" ;
+
+statement      = ";"
+               | ( "let" | "var" ) IDENT [ ":" type ] [ "=" expression ] ";"
+               | if_statement
+               | "while" expression block
+               | "break" ";"
+               | "continue" ";"
+               | "return" [ expression ] ";"
+               | block
+               | expression assign_op expression ";"
+               | expression ";" ;
+if_statement   = "if" expression block [ "else" ( if_statement | block ) ] ;
+block          = "{" { statement } "}" ;
+assign_op      = "=" | "+=" | "-=" | "*=" | "/=" | "^=" | "%=" ;
+
+expression     = and_expr { "or" and_expr } ;
+and_expr       = comparison { "and" comparison } ;
+comparison     = additive [ ( "==" | "!=" | "<" | ">" | "<=" | ">=" ) additive ] ;
+additive       = multiplicative { ( "+" | "-" ) multiplicative } ;
+multiplicative = unary { ( "*" | "/" | "%" ) unary } ;
+unary          = "not" comparison
+               | "-" ( "not" comparison | power )
+               | power ;
+power          = postfix [ "^" unary ] ;
+postfix        = primary { "[" expression "]" | "." IDENT "(" [ arguments ] ")" } ;
+primary        = INT | FLOAT | STRING | "true" | "false"
+               | IDENT [ "(" [ arguments ] ")" ]
+               | "(" expression ")"
+               | "[" [ arguments ] "]" ;
+arguments      = expression { "," expression } ;
+```
+
+A few consequences worth spelling out, since they follow from the grammar rather than from a rule of their own:
+
+* `fn_decl` only appears in `top_level`, so a function declaration inside a block is a syntax error.
+* The operand of `not` is a whole `comparison`, which is what makes `not` bind looser than comparisons: `not a == b` is `not (a == b)`. Because `not` is part of `unary`, it can also start the operand of any binary operator: `a == not b` is `a == (not b)` (see [Precedence](#precedence)).
+* `comparison` allows at most one comparison operator, so comparisons can't be chained.
+* After a unary `-` comes either `not` or a `power`, and a `power` can't start with `-`, so stacked unary minus (`--x`) is rejected, while `not not x` is allowed.
+* The exponent of `^` is a `unary`, so it may start with `-` and is right-associative: `2 ^ -1` and `2 ^ 3 ^ 2` both parse.
+* Every list (`arguments`, parameters) separates its items with commas and has nothing after the last item, so a trailing comma is a syntax error.
+* A name directly followed by `(` is a function call, anything else is a variable (see [Program Structure](#5-program-structure)). A method name must always be followed by its argument list.
+* The two `expression` alternatives of `statement` overlap: a statement that starts with an expression is an assignment if an `assign_op` follows that expression, and an expression statement otherwise.
+
+These restrictions apply on top of the grammar. Each one is a syntax error, and each is described in more detail in the section it links to:
+
+* The left side of an assignment must be a variable or an index expression (`x`, `a[i]`, `m[i][j]`), see [Syntax Errors](#syntax-errors).
+* Comparisons can't be chained through a `not` either: `not a == b == c` is a syntax error, even though the grammar alone would read it as `(not (a == b)) == c` (see [Comparisons](#comparisons)).
+* A `let` or `var` declaration needs a type annotation, an initializer, or both (see [Variable Declarations](#1-variable-declarations)).
+* `break` and `continue` may only appear inside a loop, and `return` only inside a function (see [Control Flow](#7-control-flow)).
+* Two parameters of the same function may not share a name, and a function may not use a [reserved built-in name](#function-names).
+* The first argument of `print`, `println` and `format` must be a string literal, with valid placeholders that match the number of remaining arguments (see [`print`](#print)).

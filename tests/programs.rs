@@ -1,6 +1,5 @@
-//! imi-lang needed some testing. I already used to test it
-//! but this time I'm pushing these tests to the public.
-//!
+// imi-lang needed some testing. I already used to test it
+// but this time I'm pushing these tests to the public.
 //! there are other tests in the library crate,
 //! here I'm just testing that the whole program works as intended.
 

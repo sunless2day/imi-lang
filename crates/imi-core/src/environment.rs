@@ -1,22 +1,18 @@
 //! this module is the runtime's storage, I suppose (beatrice reference)
-//! the evaluator will need to store things like variable states and function declarations somewhere...
+//! the evaluator will need to store things like variable states somewhere...
 //! this is the place!
 
 use crate::error::LangError;
 use crate::{
-    ast::Type,
+    ast::{Type, VarRef},
     evaluator::{Value, coerce_value_to_type, type_name, value_matches_type},
 };
-
-// yes, we will be using hashmaps for this
-// (O(1) lookups and we never need the bindings in order, so they're the right tool)
-use std::collections::HashMap;
 
 pub struct Binding {
     pub value: Value,
     pub ty: Type,
     /// true if declared with `var`, false if declared with `let`
-    /// (this is how my interpreter distincts a let/var declaration)
+    /// (this is how my interpreter tells a let/var declaration apart)
     pub mutable: bool,
     /// sometimes an immutable variable can be declared and not initialized right away,
     /// the interpreter must know if it was initialized or not so something like:
@@ -31,135 +27,128 @@ pub struct Binding {
     pub is_initialized: bool,
 }
 
-/// each scope is a hashmap, and multiple scopes is simply just a vector of them
+impl Binding {
+    /// what a slot holds before its declaration runs. the resolver guarantees nothing ever
+    /// reads a slot before its declaration, so the type here never matters either
+    fn empty() -> Self {
+        Self {
+            value: Value::Uninitialized,
+            // just a dummy value
+            ty: Type::Int,
+            mutable: false,
+            is_initialized: false,
+        }
+    }
+}
+
+// this used to be a Vec<HashMap<String, Binding>>, one map per scope,
+// searched by name on every read (which was so expensive, gosh).
+/// the resolver (new system to figure out scopes) now works out ahead of time which slot
+/// each variable lives in, so a frame is just a `Vec` indexed by that slot.
 ///
-/// storing scopes in this particular fashion allows inner scopes to access variables of outer scopes
-/// each new scope gets pushed to the array and lies on top of the former scope
+/// scopes still need to be closed at runtime, tho. when a block ends, its variables have to let go of
+/// their values, because of imi's CoW adaptation. if a finished block's `let copy = big_array;`
+/// kept its reference alive, the next mutation of `big_array` would have to clone the whole array
+/// just because a dead variable still shared it... pointless cloning, in other words
 pub struct Environment {
-    scopes: Vec<HashMap<String, Binding>>,
+    slots: Vec<Binding>,
+    /// every slot declared so far, in order. a block remembers how long this was when it started,
+    /// and frees everything declared after that point when it ends
+    declared: Vec<usize>,
 }
 
 impl Environment {
-    pub fn new() -> Self {
-        Environment {
-            scopes: vec![HashMap::new()],
+    /// `frame_size` comes from the resolver: the most slots this code ever has in use at once
+    pub fn new(frame_size: usize) -> Self {
+        Self {
+            slots: (0..frame_size).map(|_| Binding::empty()).collect(),
+            declared: Vec::new(),
         }
     }
 
-    /// whenever a new scope is entered, it is pushed to the array
-    pub fn push_scope(&mut self) {
-        self.scopes.push(HashMap::new());
+    /// marks the start of a block, so `end_scope` knows where to start cleaning from
+    pub fn begin_scope(&self) -> usize {
+        self.declared.len()
     }
 
-    /// likewise, a scope is popped when you exit one
-    /// (the global scope is never popped, which is what keeps `scopes` from ever being empty,
-    /// and what makes the unwrap in declare() safe)
-    pub fn pop_scope(&mut self) {
-        if self.scopes.len() > 1 {
-            self.scopes.pop();
+    /// ends the block that `begin_scope` returned `start` for,
+    /// dropping the values of everything declared inside it
+    pub fn end_scope(&mut self, start: usize) {
+        for slot in self.declared.drain(start..) {
+            // overwriting the value makes Rust drop the old one first, which gives up its share
+            // of any Rc it held (and frees the data, if that was the last share)
+            self.slots[slot].value = Value::Uninitialized;
         }
     }
 
-    pub fn declare(&mut self, name: String, value: Value, ty: Type, mutable: bool) {
+    pub fn declare(&mut self, slot: usize, value: Value, ty: Type, mutable: bool) {
         let is_initialized = !matches!(value, Value::Uninitialized);
-
-        // it is "safe" to use the method unwrap here because the `.pop_scope()` method never pops the first (aka global) scope even if called.
-        // it ensures we never end up with an empty vector
-        // which means that `last_mut()` will never yield a `None` variant
-        self.scopes.last_mut().unwrap().insert(
-            name,
-            Binding {
-                value,
-                ty,
-                mutable,
-                is_initialized,
-            },
-        );
+        self.slots[slot] = Binding {
+            value,
+            ty,
+            mutable,
+            is_initialized,
+        };
+        self.declared.push(slot);
     }
 
-    /// simply searches through the vector of hashmaps
-    /// and fetches the requested identifier if found
-    pub fn get(&self, name: &str) -> Option<&Value> {
-        self.scopes
-            .iter()
-            .rev()
-            .find_map(|s| s.get(name).map(|b| &b.value))
+    // slots always come from the resolver, which sized the frame to fit all of them,
+    // so indexing here can't go out of bounds
+    pub fn get(&self, slot: usize) -> &Binding {
+        &self.slots[slot]
     }
 
-    /// same thing as the one above but returns a mutable reference instead
-    pub fn get_mut(&mut self, name: &str) -> Option<&mut Binding> {
-        self.scopes.iter_mut().rev().find_map(|s| s.get_mut(name))
+    pub fn get_mut(&mut self, slot: usize) -> &mut Binding {
+        &mut self.slots[slot]
     }
 
-    /// this function takes a name and a value (and also a line and column in case it needs to report
-    /// an error) to assign the value to the variable with that name. if the variable exists in any
-    /// reachable scope, is mutable and the value to-be-assigned is of the same type, then the
-    /// assignment is performed and its state is set to `initialized`. if the variable is immutable
-    /// then it checks if it was already initialized and if not it assigns the value to the variable
-    /// and sets its initialization state to true. if the variable wasn't found or it was
-    /// an initialized immutable then it returns an error
+    /// this function takes a variable and a value (and also a line and column in case it needs to report
+    /// an error) to assign the value to that variable. if the variable was declared, is mutable and the
+    /// value to-be-assigned is of the same type, then the assignment is performed and its state is set
+    /// to `initialized`. if the variable is immutable then it checks if it was already initialized and
+    /// if not it assigns the value to the variable and sets its initialization state to true. if it
+    /// was an initialized immutable then it returns an error.
+    /// (assigning to an undeclared variable can't happen here, the resolver rejects it before the program runs)
     pub fn assign(
         &mut self,
-        name: &str,
+        var: &VarRef,
         value: Value,
         line: usize,
         col: usize,
     ) -> Result<(), LangError> {
-        match self.get_mut(name) {
-            Some(binding) if binding.mutable => {
-                // int->float is imi's only implicit conversion, and assignment gets the
-                // same treatment as declaration, push and index assignment
-                // (without this, `var x: float = 1;` works but a later `x = 2;` errors)
-                let value = coerce_value_to_type(value, &binding.ty);
-                if !value_matches_type(&value, &binding.ty) {
-                    return Err(LangError::new(
-                        line,
-                        col,
-                        format!(
-                            "Cannot assign {} to '{}'. It was declared as {}.",
-                            type_name(&value),
-                            name,
-                            binding.ty
-                        ),
-                    ));
-                }
-                binding.value = value;
-                binding.is_initialized = true;
-                Ok(())
-            }
+        let binding = &mut self.slots[var.slot];
 
-            Some(binding) if !binding.is_initialized => {
-                // same coercion rule as the arm above
-                let value = coerce_value_to_type(value, &binding.ty);
-                if !value_matches_type(&value, &binding.ty) {
-                    return Err(LangError::new(
-                        line,
-                        col,
-                        format!(
-                            "Cannot assign {} to '{}'. It was declared as {}.",
-                            type_name(&value),
-                            name,
-                            binding.ty
-                        ),
-                    ));
-                }
-                binding.value = value;
-                binding.is_initialized = true;
-                Ok(())
-            }
-            Some(_) => Err(LangError::new(
+        // assigning to an initialized `let` is the only failure that doesn't depend on the value
+        if !binding.mutable && binding.is_initialized {
+            return Err(LangError::new(
                 line,
                 col,
                 format!(
                     "Cannot assign to '{}'. It was declared with 'let' and is already initialized.",
-                    name
+                    var.name
                 ),
-            )),
-            None => Err(LangError::new(
+            ));
+        }
+
+        // int->float is imi's only implicit conversion (an untyped `[]` getting its element type
+        // isn't one, nothing about the value changes, it's just inference),
+        // and an assignment is handled the same way as a declaration, push and index assignment
+        // (without this, `var x: float = 1;` works but a later `x = 2;` errors)
+        let value = coerce_value_to_type(value, &binding.ty);
+        if !value_matches_type(&value, &binding.ty) {
+            return Err(LangError::new(
                 line,
                 col,
-                format!("Cannot assign to undeclared variable '{}'.", name),
-            )),
+                format!(
+                    "Cannot assign {} to '{}'. It was declared as {}.",
+                    type_name(&value),
+                    var.name,
+                    binding.ty
+                ),
+            ));
         }
+        binding.value = value;
+        binding.is_initialized = true;
+        Ok(())
     }
 }

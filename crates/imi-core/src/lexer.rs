@@ -1,5 +1,5 @@
-//! This is the first component of the interpreter that the main function will call during execution.
-//! It was quite fun implementing this lexer
+//! This is the first component of the interpreter that the `run` function will call during execution.
+// It was quite fun implementing this lexer
 
 use crate::{
     error::LangError,
@@ -8,8 +8,8 @@ use crate::{
 
 /// walks the source character by character, keeping track of line and column as it goes
 pub struct Lexer {
-    /// collected into a Vec<char> so peeking by index is chill and unicode-safe (no slicing mid-character)
-    /// (this is honestly why I chose to work with Rust instead of C for this project)
+    // (this is honestly why I chose to work with Rust instead of C for this project)
+    /// collected into a `Vec<char>` so peeking by index is chill and unicode-safe (no slicing mid-character)
     source: Vec<char>,
     pos: usize,
     line: usize,
@@ -18,6 +18,8 @@ pub struct Lexer {
 
 impl Lexer {
     pub fn new(source: &str) -> Self {
+        // some editors (ofc it had to be in windows) start files with an invisible byte order mark
+        let source = source.strip_prefix('\u{feff}').unwrap_or(source);
         Self {
             source: source.chars().collect(),
             pos: 0,
@@ -27,13 +29,16 @@ impl Lexer {
     }
 
     // small helpers
+
     fn is_at_end(&self) -> bool {
         self.pos >= self.source.len()
     }
 
-    /// returns '\0' when out of bounds as a sentinel
-    /// real '\0's can technically exist (the '\0' escape), but every peek is paired with
-    /// is_at_end() so the collision never causes trouble
+    /// instead of indexing directly with `source[self.pos + offset]` (which could lead to a panic),
+    /// we use the `get` method to safely fetch the passed offset. `get` never panics since it
+    /// returns an `Option`. and to make things simpler, we collapse the `None` variant into a `\0`.
+    /// so when calling the method, we safely get a `char`, and `\0` is a good sentinel value for
+    /// out-of-bounds access
     fn peek_at(&self, offset: usize) -> char {
         *self.source.get(self.pos + offset).unwrap_or(&'\0')
     }
@@ -55,12 +60,11 @@ impl Lexer {
     }
 
     // this is going to be the "entry point"
-
     pub fn tokenize(mut self) -> Result<Vec<Spanned<Token>>, LangError> {
         let mut tokens = Vec::new();
 
         loop {
-            self.skip_whitespace_and_comments();
+            self.skip_whitespace_and_comments()?;
 
             let line = self.line;
             let col = self.col;
@@ -85,7 +89,7 @@ impl Lexer {
 
     // I might edit this later because I'm planning to implement a formatter for the language (maybe)
     // but when the lexer discards comments... then formatting a file will remove all comments, which is bad
-    fn skip_whitespace_and_comments(&mut self) {
+    fn skip_whitespace_and_comments(&mut self) -> Result<(), LangError> {
         loop {
             match self.peek() {
                 ' ' | '\t' | '\r' | '\n' => {
@@ -97,8 +101,9 @@ impl Lexer {
                     }
                 }
                 '/' if self.peek_at(1) == '*' => {
-                    // block comments support nesting: /* /* like this */ */ is a single comment
+                    // block comments support nesting: /* /* look at me, I'm a comment */ */ is a single comment
                     // (C says no, rust says yes, we side with rust)
+                    let (start_line, start_col) = (self.line, self.col);
                     self.advance(); // consume '/'
                     self.advance(); // consume '*'
                     let mut depth = 1;
@@ -115,6 +120,16 @@ impl Lexer {
                             self.advance();
                         }
                     }
+                    // a forgotten '*/' would otherwise silently
+                    // comment out the whole rest of the file
+                    if depth > 0 {
+                        return Err(LangError::new(
+                            start_line,
+                            start_col,
+                            "Unterminated block comment.",
+                        )
+                        .with_suggestion("Add a closing '*/'."));
+                    }
                 }
                 // imi now ignores shebang lines if they're at the top of a file
                 // (I can't believe I forgot about this feature)
@@ -126,6 +141,7 @@ impl Lexer {
                 _ => break,
             }
         }
+        Ok(())
     }
 
     fn next_token(&mut self) -> Result<Token, LangError> {
@@ -211,15 +227,26 @@ impl Lexer {
                 .with_suggestion("Remove the extra decimal point."));
                 // any extra decimal point beyond the first one produces a lexer-time error
             }
-            return Ok(Token::Float(text.parse().map_err(|_| {
+            self.reject_trailing_letters(&mut text, start_col)?;
+            let value: f64 = text.parse().map_err(|_| {
                 LangError::new(
                     self.line,
                     start_col,
                     format!("Invalid float literal '{}'.", text),
                 )
-            })?));
+            })?;
+            // a literal with hundreds of digits would become infinity, and floats in imi should always be finite
+            if !value.is_finite() {
+                return Err(LangError::new(
+                    self.line,
+                    start_col,
+                    "Float literal is too large to represent.",
+                ));
+            }
+            return Ok(Token::Float(value));
         }
 
+        self.reject_trailing_letters(&mut text, start_col)?;
         Ok(Token::Int(text.parse().map_err(|_| {
             LangError::new(
                 self.line,
@@ -227,6 +254,47 @@ impl Lexer {
                 format!("Invalid int literal '{}'.", text),
             )
         })?))
+    }
+
+    // a number glued to letters (`1e308`, `123abc`, `0x1F`) used to lex as a number followed by a name,
+    // so the error showed up later in the parser, blaming the "name" (`found identifier 'e308'`) instead
+    // of the number. now the whole glued thing is reported as one malformed literal, right where it starts
+    fn reject_trailing_letters(
+        &mut self,
+        text: &mut String,
+        start_col: usize,
+    ) -> Result<(), LangError> {
+        if !(self.peek().is_ascii_alphabetic() || self.peek() == '_') {
+            return Ok(());
+        }
+        let digits = text.len();
+        while self.peek().is_ascii_alphanumeric() || self.peek() == '_' {
+            text.push(self.advance());
+        }
+        let rest = &text[digits..];
+        let scientific = rest.starts_with(['e', 'E']);
+        // `1e-5` stops at the '-', so the sign and the exponent get grabbed too, just to show the whole thing
+        if (rest == "e" || rest == "E")
+            && matches!(self.peek(), '+' | '-')
+            && self.peek_at(1).is_ascii_digit()
+        {
+            text.push(self.advance());
+            while self.peek().is_ascii_digit() {
+                text.push(self.advance());
+            }
+        }
+
+        let suggestion = if scientific {
+            "Scientific notation isn't supported, write the number out in full (like 1000.0 instead of 1e3)."
+        } else {
+            "A number can't have letters or '_' right after it (and names can't start with a digit)."
+        };
+        Err(LangError::new(
+            self.line,
+            start_col,
+            format!("Malformed number literal '{}'.", text),
+        )
+        .with_suggestion(suggestion))
     }
 
     fn consume_identifier(&mut self, first: char) -> Token {
@@ -299,6 +367,9 @@ impl Lexer {
                         .with_suggestion(r#"Valid escapes are \n, \t, \r, \\, \" and \0."#));
                     }
                 }
+            } else if c == '\r' && self.peek() == '\n' {
+                // a CRLF line break inside a string is stored as just '\n',
+                // so a string means the same thing no matter how the file was saved
             } else {
                 text.push(c);
             }
@@ -357,8 +428,8 @@ mod tests {
             .collect()
     }
 
-    /// is supposed to fail on valid input
-    /// (relevant for testing how imi handles invalid byte sequences)
+    /// is supposed to fail on INVALID input
+    /// (relevant for testing how imi handles malformed source, like bad numbers, escapes or strings)
     fn lex_err(src: &str) -> LangError {
         Lexer::new(src).tokenize().unwrap_err()
     }
@@ -380,7 +451,7 @@ mod tests {
             ("^=", Token::CaretEq),
             ("%", Token::Percent),
             ("%=", Token::PercentEq),
-            // assignment operators
+            // assignment and comparison operators
             ("=", Token::Eq),
             ("==", Token::EqEq),
             ("!=", Token::BangEq),
@@ -476,6 +547,39 @@ mod tests {
     }
 
     #[test]
+    fn numbers_glued_to_letters_are_malformed() {
+        for (src, literal, hint) in [
+            ("1e308", "'1e308'", "Scientific notation"),
+            ("1.5e-3", "'1.5e-3'", "Scientific notation"),
+            ("2E+10", "'2E+10'", "Scientific notation"),
+            ("123abc", "'123abc'", "can't have letters"),
+            ("0x1F", "'0x1F'", "can't have letters"),
+            ("7_000", "'7_000'", "can't have letters"),
+        ] {
+            let err = lex_err(src);
+            assert!(err.message.contains(literal), "{src}: {}", err.message);
+            assert!(
+                err.suggestion.as_deref().is_some_and(|s| s.contains(hint)),
+                "{src}: {:?}",
+                err.suggestion
+            );
+        }
+        // points at where the number starts, not at the letters
+        let err = lex_err("let x = 12ab;");
+        assert_eq!(err.location, Some((1, 9)));
+        // a dot still separates a number from a method name, so this stays Int, Dot, Ident
+        assert_eq!(
+            tokens("5.foo"),
+            vec![
+                Token::Int(5),
+                Token::Dot,
+                Token::Ident("foo".into()),
+                Token::Eof
+            ]
+        );
+    }
+
+    #[test]
     fn escapes() {
         assert_eq!(
             tokens(r#""a\nb\t\"\\\0""#),
@@ -490,7 +594,17 @@ mod tests {
         // these were one of the bugs I was hunting down
         assert!(lex_err(r#""abc\"#).message.contains(unter_str));
         let err = lex_err(r#""a\q""#);
-        assert_eq!((err.line, err.col), (1, 3)) // should point at the offending escape sequence
+        assert_eq!(err.location, Some((1, 3))) // should point at the offending escape sequence
+    }
+
+    #[test]
+    fn unterminated_block_comments_are_errors() {
+        let err = lex_err("1\n  /* never closed");
+        assert!(err.message.contains("Unterminated block comment."));
+        assert_eq!(err.location, Some((2, 3))); // points at the '/*' that opened it
+        // a nested comment that is closed still leaves the outer one open
+        let err = lex_err("/* outer /* inner */");
+        assert_eq!(err.location, Some((1, 1)));
     }
 
     #[test]
@@ -552,12 +666,11 @@ mod tests {
             let _ = Lexer::new(buf).tokenize(); // `Ok` or `Err` are both alright, panicking isn't tho
             if depth == 0 {
                 return;
-            } else {
-                for c in ALPHABET {
-                    buf.push(c);
-                    go(depth - 1, buf);
-                    buf.pop();
-                }
+            }
+            for c in ALPHABET {
+                buf.push(c);
+                go(depth - 1, buf);
+                buf.pop();
             }
         }
 

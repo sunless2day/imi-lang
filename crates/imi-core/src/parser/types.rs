@@ -25,7 +25,7 @@ impl Parser {
             Token::Array => {
                 self.advance();
                 self.expect(&Token::LBracket, "Expected '[' after 'array'.")?;
-                let inner = self.parse_type()?;
+                let inner = self.nested(Self::parse_type)?;
                 self.expect(&Token::RBracket, "Expected ']' after array element type.")?;
                 Ok(Type::Array(Box::new(inner)))
             }

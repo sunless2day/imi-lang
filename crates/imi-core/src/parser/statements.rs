@@ -1,16 +1,15 @@
 use super::Parser;
 use crate::{
-    ast::{AssignOp, Expr, Param, Stmt, StmtNode},
+    ast::{AssignOp, Builtin, Expr, FnDecl, Param, Stmt, StmtNode, VarRef},
     error::LangError,
-    evaluator::BUILTINS,
     token::{Spanned, Token},
 };
 
 impl Parser {
-    /// all methods declared below this one were needed to write this one.
+    // this was pretty hard for me to follow through tbh
+    /// all methods declared in this module were needed to write this one.
     /// this function just calls the corresponding method for the right token.
     /// and the method called calls other methods recursively,
-    /// this was pretty hard for me to follow through tbh
     ///
     /// `allow_fn` is only true at the top level (see `.parse()`),
     /// which is how function declarations get restricted to it
@@ -78,7 +77,7 @@ impl Parser {
                 self.advance();
                 // same trick as 'break'/'continue': catch it at parse time.
                 // this used to be caught at runtime instead, oops
-                if self.fn_depth == 0 {
+                if !self.in_fn {
                     return Err(LangError::new(
                         line,
                         col,
@@ -148,9 +147,17 @@ impl Parser {
         }
 
         let stmt = if is_mutable {
-            Stmt::Var(name, ty, init)
+            Stmt::Var {
+                var: VarRef::new(name),
+                ty,
+                init,
+            }
         } else {
-            Stmt::Let(name, ty, init)
+            Stmt::Let {
+                var: VarRef::new(name),
+                ty,
+                init,
+            }
         };
         Ok(Spanned {
             node: stmt,
@@ -160,20 +167,31 @@ impl Parser {
     }
 
     /// parses a function declaration (including its name, parameters, return type and body)
-    /// if the declared function's name happens to match any of the in-built functions,
+    /// if the declared function's name happens to match any of the builtin functions,
     /// then the parser raises an error
     fn parse_fn_decl(&mut self) -> Result<StmtNode, LangError> {
         let line = self.current_line();
         let col = self.current_col();
         let name = self.expect_ident()?;
 
-        // the list lives in the evaluator now, so this can never drift out of sync... or so I believe
-        if BUILTINS.contains(&name.as_str()) {
+        // the list is the `Builtin` enum itself, so this can never drift out of sync... or so I believe
+        if Builtin::from_name(&name).is_some() {
             return Err(LangError::new(
                 line,
                 col,
                 format!(
                     "'{}' is a reserved built-in function name and cannot be redeclared.",
+                    name
+                ),
+            ));
+        }
+        // names reserved for builtins that are yet not implemented
+        if Builtin::RESERVED.contains(&name.as_str()) {
+            return Err(LangError::new(
+                line,
+                col,
+                format!(
+                    "'{}' is reserved for a future built-in function and can't be used as a function name. Give it some time, please.",
                     name
                 ),
             ));
@@ -187,7 +205,7 @@ impl Parser {
                 let pname_line = self.current_line();
                 let pname_col = self.current_col();
                 let pname = self.expect_ident()?;
-                // two params sharing a name would silently last-wins when declared
+                // two parameters sharing a name would silently last-wins when declared
                 if params.iter().any(|p| p.name == pname) {
                     return Err(LangError::new(
                         pname_line,
@@ -220,16 +238,25 @@ impl Parser {
             None
         };
 
-        // functions are only ever parsed at the top level, so this goes 0 -> 1 -> 0,
-        // someone else will eventually check if `self.fn_depth` is larger than 0
-        // (hint: it's in `parse_statement`)
-        self.fn_depth += 1;
+        // functions are only ever parsed at the top level,
+        // so this just flips the state on and back off on its way back,
+        // `parse_statement` checks it when it meets a `return`
+        self.in_fn = true;
         let body = self.parse_block();
-        self.fn_depth -= 1;
+        self.in_fn = false;
         let body = body?;
 
         Ok(Spanned {
-            node: Stmt::FnDecl(name, params, return_type, body),
+            node: Stmt::FnDecl(FnDecl {
+                name,
+                params,
+                ret_type: return_type,
+                body,
+                // the resolver fills this in once the whole program is parsed
+                frame_size: 0,
+                line,
+                col,
+            }),
             line,
             col,
         })
@@ -248,7 +275,7 @@ impl Parser {
                 self.advance();
                 // `else if` is parsed by reusing parse_if_body and faking a
                 // one-statement block, which is what keeps else-chains recursive
-                Some(vec![self.parse_if_body()?])
+                Some(vec![self.nested(Self::parse_if_body)?])
             } else {
                 Some(self.parse_block()?)
             }
@@ -257,7 +284,11 @@ impl Parser {
         };
 
         Ok(Spanned {
-            node: Stmt::If(condition, then_block, else_block),
+            node: Stmt::If {
+                cond: condition,
+                then_block,
+                else_block,
+            },
             line,
             col,
         })
@@ -287,13 +318,20 @@ impl Parser {
     /// it keeps parsing and collecting statements until it finds the closing curly brace
     /// then returns the vector of statements wrapped in a result type
     fn parse_block(&mut self) -> Result<Vec<StmtNode>, LangError> {
-        self.expect(&Token::LBrace, "Expected '{'.")?;
-        let mut stmts = Vec::new();
-        while !self.check(&Token::RBrace) && !self.is_at_end() {
-            stmts.push(self.parse_statement(false)?);
-        }
-        self.expect(&Token::RBrace, "Expected '}'.")?;
-        Ok(stmts)
+        self.nested(|parser| {
+            parser.expect(&Token::LBrace, "Expected '{'.")?;
+            let mut stmts = Vec::new();
+            while !parser.check(&Token::RBrace) && !parser.is_at_end() {
+                // same as at the top level: a lone `;` is an empty statement and gets skipped
+                if parser.check(&Token::Semicolon) {
+                    parser.advance();
+                    continue;
+                }
+                stmts.push(parser.parse_statement(false)?);
+            }
+            parser.expect(&Token::RBrace, "Expected '}'.")?;
+            Ok(stmts)
+        })
     }
 
     /// I don't know what to document here, the name of the function is literally what it does
@@ -307,8 +345,13 @@ impl Parser {
             self.expect_semicolon("Expected ';' after assignment.")?;
 
             let stmt = match expr.node {
-                Expr::Variable(name) => Stmt::Assign(name, op, value),
-                Expr::Index(target, index) => Stmt::IndexAssign(*target, *index, op, value),
+                Expr::Variable(var) => Stmt::Assign { var, op, value },
+                Expr::Index(target, index) => Stmt::IndexAssign {
+                    target: *target,
+                    index: *index,
+                    op,
+                    value,
+                },
                 _ => return Err(LangError::new(line, col, "Invalid assignment target.")),
             };
             Ok(Spanned {

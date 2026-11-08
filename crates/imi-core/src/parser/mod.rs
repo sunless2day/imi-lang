@@ -1,6 +1,6 @@
-//! ts was painful, must admit
-//! I will be skipping the documentation on some functions
-//! because their name and behavior is pretty trivial
+// ts was painful, must admit
+// I will be skipping the documentation on some functions
+// because their name and behavior is pretty trivial
 
 mod expressions;
 mod statements;
@@ -9,6 +9,7 @@ mod types;
 use crate::{
     ast::StmtNode,
     error::LangError,
+    stack::stack_address,
     token::{Spanned, Token},
 };
 
@@ -17,9 +18,37 @@ pub struct Parser {
     pos: usize,
     /// how deep we are inside loops, so 'break'/'continue' can be rejected at parse time
     loop_depth: usize,
-    /// how deep we are inside function bodies, same trick as loop_depth but for 'return'
-    fn_depth: usize,
+    /// given to the rules of imi-lang
+    /// we can only have 2 cases: a function is either declared in the top-level scope or it isn't
+    in_fn: bool,
+    /// helps the parser keep track of how deeply nested it is within itself.
+    /// (works for parentheses, blocks, array literals, etc).
+    /// `((((1))))` has a nesting depth of 4, for example
+    nesting: usize,
+    /// the height of the expression tree the last parse call returned.
+    /// `1 + 1 + 1` is parsed by a loop, not by recursion, but it still builds a tree that's
+    /// three levels tall, and everything after the parser walks that tree recursively
+    height: usize,
+    /// where the stack was when the parser started, so `nested` can tell when it's running low
+    stack_base: usize,
 }
+
+/// how deep anything can nest: parentheses, blocks, array literals, calls inside calls, long
+/// operator chains, array types, etcetera. past the limit the program gets an error instead of an interpreter crash,
+/// because without a limit, a big enough input overflows the native stack.
+/// 10,000 levels should fit comfortably in the interpreter thread's stack, debug builds included
+/// (I mean, I HOPE it does. that guy got 256MB, like, come on, man)
+pub(crate) const MAX_NESTING: usize = 10_000;
+
+/// how much of the stack the parser always leaves untouched. once it would dig into this,
+/// it reports "nested too deeply" even if it hasn't reached MAX_NESTING yet.
+///
+/// MAX_NESTING alone is a promise that 10,000 levels FIT, and in a debug build that promise is tight:
+/// nested arrays or calls use about 25KB of stack per level, so 10,000 of them take ~247MB of the 256MB.
+/// if anything ever makes those frames bigger (a bigger error type, a bigger AST node...), the levels
+/// stop fitting and the parser would crash instead of erroring. this turns that crash back into an error.
+/// 4MB is roughly 160 levels' worth of room to stop cleanly, and today nothing reaches it before MAX_NESTING
+const STACK_RESERVE: usize = 4 * 1024 * 1024;
 
 impl Parser {
     /// the lexer will return a vector of tokens, and that's precisely what the parser will parse
@@ -28,8 +57,60 @@ impl Parser {
             tokens,
             pos: 0,
             loop_depth: 0,
-            fn_depth: 0,
+            // whether we're inside a function body right now, so 'return' can be rejected at parse time.
+            // functions can only be declared at the top level, so they never nest
+            // and a bool is enough since it's just a binary state
+            in_fn: false,
+            nesting: 0,
+            height: 0,
+            // Parser::new runs on the interpreter thread right before parsing, so this is the top of it
+            stack_base: stack_address(),
         }
+    }
+
+    /// guards the parser's own recursion level
+    /// runs `parse` one nesting level deeper, or fails if that's one level too many
+    /// (using a generic here so it works with multiple functions from the `Parser` struct and closures)
+    fn nested<T>(
+        &mut self,
+        parse: impl FnOnce(&mut Self) -> Result<T, LangError>,
+    ) -> Result<T, LangError> {
+        if self.nesting >= MAX_NESTING || self.stack_is_low() {
+            return Err(self.too_deep());
+        }
+        self.nesting += 1;
+        let result = parse(self);
+        self.nesting -= 1;
+        result
+    }
+
+    /// records the height of the expression that's about to be returned. the tree has to fit
+    /// under the levels we're already nested inside of, which is what keeps `1 + 1 + ... + 1`
+    /// (a loop in here, but a tall tree for the evaluator) under the limit too
+    ///
+    /// simply put: "is the current height PLUS the height of this operation above the limit?"
+    /// "if yes, raise an error"
+    fn set_height(&mut self, height: usize) -> Result<(), LangError> {
+        if self.nesting + height > MAX_NESTING {
+            return Err(self.too_deep());
+        }
+        self.height = height;
+        Ok(())
+    }
+
+    /// true once the parser has used up everything except STACK_RESERVE.
+    /// abs_diff for the same reason as the evaluator's: no assumptions about which way the stack grows
+    fn stack_is_low(&self) -> bool {
+        self.stack_base.abs_diff(stack_address()) > crate::STACK_SIZE - STACK_RESERVE
+    }
+
+    fn too_deep(&self) -> LangError {
+        self.current_span()
+            .error(format!(
+                "This code is nested too deeply (the limit is {} levels).",
+                MAX_NESTING
+            ))
+            .with_suggestion("Split it up with variables or functions.")
     }
 
     // these are helpers that I fear don't need any further explanation
@@ -120,6 +201,11 @@ impl Parser {
     pub fn parse(mut self) -> Result<Vec<StmtNode>, LangError> {
         let mut program = Vec::new();
         while !self.is_at_end() {
+            // an empty statement (a single `;`) does nothing, so it never even makes it into the AST
+            if self.check(&Token::Semicolon) {
+                self.advance();
+                continue;
+            }
             program.push(self.parse_statement(true)?);
         }
         Ok(program)
@@ -149,14 +235,20 @@ mod tests {
             Expr::Literal(Literal::Str(s)) => format!("{s:?}"),
             Expr::Literal(Literal::Bool(b)) => b.to_string(),
             Expr::Literal(Literal::Array(items)) => format!("(array{})", list(items)),
-            Expr::Variable(name) => name.clone(),
+            Expr::Variable(var) => var.name.clone(),
             Expr::Unary(UnaryOp::Neg, x) => format!("(- {})", symexpr(x)),
             Expr::Unary(UnaryOp::Not, x) => format!("(not {})", symexpr(x)),
-            Expr::Binary(l, op, r) => format!("({} {op} {})", symexpr(l), symexpr(r)),
+            Expr::Binary { left, op, right } => {
+                format!("({} {op} {})", symexpr(left), symexpr(right))
+            }
             Expr::Index(target, index) => format!("({} index {})", symexpr(target), symexpr(index)),
-            Expr::Call(name, args) => format!("(call {name}{})", list(args)),
-            Expr::MethodCall(target, name, args) => {
-                format!("(method {name} {}{})", symexpr(target), list(args))
+            Expr::Call(f, args) => format!("(call {}{})", f.name, list(args)),
+            Expr::MethodCall {
+                target,
+                method,
+                args,
+            } => {
+                format!("(method {} {}{})", method.name, symexpr(target), list(args))
             }
         }
     }
@@ -167,7 +259,7 @@ mod tests {
 
     fn expr(src: &str) -> String {
         let program = parse(&format!("let x = {src};")).unwrap();
-        let Stmt::Let(_, _, Some(e)) = &program[0].node else {
+        let Stmt::Let { init: Some(e), .. } = &program[0].node else {
             panic!("should've been a let statement with an initializer")
         };
         symexpr(e)
@@ -222,11 +314,15 @@ mod tests {
     #[test]
     fn else_if_nests_inside_the_else_block() {
         let program = parse("if a { } else if b { }").unwrap();
-        let Stmt::If(_, _, Some(else_block)) = &program[0].node else {
+        let Stmt::If {
+            else_block: Some(else_block),
+            ..
+        } = &program[0].node
+        else {
             panic!("expected an if with an else");
         };
         assert_eq!(else_block.len(), 1);
-        assert!(matches!(else_block[0].node, Stmt::If(..)))
+        assert!(matches!(else_block[0].node, Stmt::If { .. }))
     }
 
     #[test]
@@ -271,7 +367,7 @@ mod tests {
     #[test]
     fn missing_semicolon_points_at_the_previous_token() {
         let err = parse("let x = 1\nlet y = 2;").unwrap_err();
-        assert_eq!((err.line, err.col), (1, 9));
+        assert_eq!(err.location, Some((1, 9)));
         assert_eq!(err.suggestion.as_deref(), Some("Add a ';' after this."));
     }
 

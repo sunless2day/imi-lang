@@ -1,14 +1,11 @@
 use super::{
     Interpreter,
-    types::{
-        contains_float, infer_type, promote_ints_to_floats, type_name, value_matches_type,
-        value_type_name,
-    },
-    value::{Value, as_f64},
+    types::{build_array, type_name, value_type_name},
+    value::{ImiArray, ImiStr, Value, as_f64},
 };
 use crate::{
     LangError,
-    ast::{BinaryOp, Expr, ExprNode, Literal, UnaryOp},
+    ast::{BinaryOp, Expr, ExprNode, Literal, Type, UnaryOp},
     environment::Environment,
 };
 use std::rc::Rc;
@@ -21,21 +18,24 @@ impl Interpreter {
     ) -> Result<Value, LangError> {
         match &expr.node {
             Expr::Literal(lit) => self.eval_literal(lit, env),
-            Expr::Variable(name) => match env.get(name) {
-                Some(Value::Uninitialized) => Err(expr.error(format!(
+            // the resolver's job is done past this point, so `slot` is safe to access.
+            // plus, it provides better performance since we avoid hashing, walking through scopes, etc
+            Expr::Variable(var) => match &env.get(var.slot).value {
+                Value::Uninitialized => Err(expr.error(format!(
                     "Variable '{}' used before being assigned a value.",
-                    name
+                    var.name
                 ))),
-                Some(v) => Ok(v.clone()),
-                None => Err(expr.error(format!("Undeclared variable '{}'.", name))),
+                v => Ok(v.clone()),
             },
-            Expr::Unary(op, operand) => self.eval_unary(op, operand, env),
-            Expr::Binary(l, op, r) => self.eval_binary(l, op, r, env),
-            Expr::Call(name, args) => self.eval_call(name, args, env, expr),
+            Expr::Unary(op, operand) => self.eval_unary(*op, operand, env),
+            Expr::Binary { left, op, right } => self.eval_binary(left, *op, right, env),
+            Expr::Call(f, args) => self.eval_call(f, args, env, expr),
             Expr::Index(target, index) => self.eval_index(target, index, env),
-            Expr::MethodCall(target, method, args) => {
-                self.eval_method_call(target, method, args, env)
-            }
+            Expr::MethodCall {
+                target,
+                method,
+                args,
+            } => self.eval_method_call(target, method, args, env),
         }
     }
 
@@ -43,8 +43,9 @@ impl Interpreter {
         match lit {
             Literal::Int(n) => Ok(Value::Int(*n)),
             Literal::Float(f) => Ok(Value::Float(*f)),
-            // str is a heap-allocated type, so we wrap it around Rc::new()
-            Literal::Str(s) => Ok(Value::Str(Rc::new(s.clone()))),
+            // the parser already built the Rc<ImiStr>, so a string literal costs us a refcount bump
+            // instead of a fresh heap allocation every time it's evaluated (imagine `s[i] == ","` in a loop)
+            Literal::Str(s) => Ok(Value::Str(Rc::clone(s))),
             Literal::Bool(b) => Ok(Value::Bool(*b)),
             Literal::Array(elements) => {
                 let mut values = Vec::with_capacity(elements.len());
@@ -52,44 +53,22 @@ impl Interpreter {
                     values.push(self.eval(e, env)?);
                 }
 
-                // promotion runs BEFORE the same-type check on purpose:
-                // this is what lets `[1, 2.0]` coerce to array[float] and pass, while `[1, "a"]` still errors.
-                // swapping these two blocks would silently break mixedi nt/float arrays
-                if contains_float(&values) {
-                    promote_ints_to_floats(&mut values);
-                }
-
-                // void is checked first because it has no type, so the check below would just skip over it
+                // void is checked first because it has no type, so the homogeneity check would just skip over it
                 if let Some(i) = values.iter().position(|v| matches!(v, Value::Void)) {
                     return Err(elements[i].error(
                         "Array elements cannot be void. This call doesn't produce a usable value.",
                     ));
                 }
 
-                // the reference type comes from the first element whose type CAN be inferred.
-                // empty sub-arrays are skipped because they fit any array type (the spec says so, and I made it up),
-                // which is what makes `var list: array[array[int]] = [[], []];` and `[[1], []]` legal.
-                // if every element is an empty array, there's nothing to check against
-                if let Some(expected) = values.iter().find_map(|v| infer_type(v).ok())
-                    && let Some(i) = values
-                        .iter()
-                        .position(|v| !value_matches_type(v, &expected))
-                {
-                    return Err(elements[i].error(format!(
-                        "Array elements must have the same type, found {} and {}.",
-                        expected,
-                        value_type_name(&values[i])
-                    )));
-                }
-                // array is also a heap-allocated type, same thing as str
-                Ok(Value::Array(Rc::new(values)))
+                // promotion, inference and the same-type check all live in build_array
+                build_array(values).map_err(|(i, msg)| elements[i].error(msg))
             }
         }
     }
 
     fn eval_unary(
         &mut self,
-        op: &UnaryOp,
+        op: UnaryOp,
         operand: &ExprNode,
         env: &mut Environment,
     ) -> Result<Value, LangError> {
@@ -116,7 +95,7 @@ impl Interpreter {
     fn eval_binary(
         &mut self,
         l: &ExprNode,
-        op: &BinaryOp,
+        op: BinaryOp,
         r: &ExprNode,
         env: &mut Environment,
     ) -> Result<Value, LangError> {
@@ -181,7 +160,7 @@ impl Interpreter {
     /// so bad imi arithmetic becomes a LangError instead of a Rust panic.
     pub(super) fn eval_arithmetic(
         &self,
-        op: &BinaryOp,
+        op: BinaryOp,
         left: Value,
         right: Value,
     ) -> Result<Value, String> {
@@ -190,8 +169,19 @@ impl Interpreter {
         // str + str concatenates str + anything-else is rejected
         // (no implicit int-to-str, I implemented `format` for that)
         if let Add = op {
-            if let (Value::Str(a), Value::Str(b)) = (&left, &right) {
-                return Ok(Value::Str(Rc::new(format!("{}{}", a, b))));
+            if let (Value::Str(_), Value::Str(_)) = (&left, &right) {
+                let (Value::Str(mut a), Value::Str(b)) = (left, right) else {
+                    unreachable!("both operands were just matched as str");
+                };
+                // if nobody else holds the left string (which is what compound assignment arranges
+                // for `s += x`), it's appended to in place. otherwise both are copied into a new one
+                return Ok(Value::Str(match Rc::get_mut(&mut a) {
+                    Some(owned) => {
+                        owned.push_str(&b);
+                        a
+                    }
+                    None => Rc::new(ImiStr::concat(&a, &b)),
+                }));
             }
             if matches!(left, Value::Str(_)) || matches!(right, Value::Str(_)) {
                 return Err(format!(
@@ -240,6 +230,14 @@ impl Interpreter {
                     }
                 };
 
+                // floats in imi are always finite: an overflow to infinity, or a NaN like (-8.0) ^ 0.5,
+                // is an error, the same way 1.0 / 0.0 is
+                if !result.is_finite() {
+                    return Err(format!(
+                        "The result of {} {} {} is not a finite number.",
+                        a, op, b
+                    ));
+                }
                 Ok(Value::Float(result))
             }
 
@@ -253,8 +251,8 @@ impl Interpreter {
 
     /// integer-only arithmetic lives here so every i64 operation follows the same
     /// checked-overflow policy instead of some operations accidentally using Rust's
-    /// panic/wrap behavior.
-    fn eval_int_arithmetic(&self, op: &BinaryOp, a: i64, b: i64) -> Result<i64, String> {
+    /// panic/wrapping behavior.
+    fn eval_int_arithmetic(&self, op: BinaryOp, a: i64, b: i64) -> Result<i64, String> {
         use BinaryOp::*;
 
         let overflow = || {
@@ -293,19 +291,27 @@ impl Interpreter {
                     );
                 }
 
-                // checked_pow wants u32. converting explicitly avoids exponent truncation.
-                let exp = u32::try_from(b).map_err(|_| {
-                    format!("Integer exponent {} is too large (max {}).", b, u32::MAX)
-                })?;
+                // checked_pow wants u32. an exponent beyond that only has a representable result
+                // for bases 0, 1 and -1. any other base overflows long before, so that's the error
+                let Ok(exp) = u32::try_from(b) else {
+                    return match a {
+                        0 => Ok(0),
+                        1 => Ok(1),
+                        -1 => Ok(if b % 2 == 0 { 1 } else { -1 }),
+                        _ => Err(overflow()),
+                    };
+                };
                 a.checked_pow(exp).ok_or_else(overflow)
             }
-            _ => unreachable!("yo idk bro, check line 588"),
+            _ => unreachable!(
+                "remember that: eval_arithmetic only ever sends +, -, *, /, ^ and % down here"
+            ),
         }
     }
 
     /// comparison helper, same deal as eval_arithmetic: no spans in here,
     /// the caller attaches them.
-    fn eval_comparison(&self, op: &BinaryOp, left: Value, right: Value) -> Result<Value, String> {
+    fn eval_comparison(&self, op: BinaryOp, left: Value, right: Value) -> Result<Value, String> {
         use BinaryOp::*;
 
         let left_is_str = matches!(left, Value::Str(_));
@@ -313,14 +319,18 @@ impl Interpreter {
         let left_is_num = matches!(left, Value::Int(_) | Value::Float(_));
         let right_is_num = matches!(right, Value::Int(_) | Value::Float(_));
 
-        // equality between a str and a number is simply false (not an errors),
-        // but ordering them is an error. "5" < 3 genuinely makes no sense
+        // a str and a number can't be compared at all, not even with == and !=.
+        // `"5" == 5` used to be quietly false, which was the odd one out: `"a" == true` and
+        // `1 == true` were already errors. ordering them keeps its own message
         if (left_is_str && right_is_num) || (left_is_num && right_is_str) {
-            return match op {
-                Eq => Ok(Value::Bool(false)),
-                NotEq => Ok(Value::Bool(true)),
-                _ => Err("Cannot order a string and a number. Ordering is not supported between numbers and strings.".to_string()),
-            };
+            return Err(match op {
+                Eq | NotEq => format!(
+                    "Cannot compare {} and {}.",
+                    type_name(&left),
+                    type_name(&right)
+                ),
+                _ => "Cannot order a string and a number. Ordering is not supported between numbers and strings.".to_string(),
+            });
         }
 
         let result = match (&left, &right) {
@@ -365,6 +375,27 @@ impl Interpreter {
                 _ => return Err("Ordering is not defined for bool.".to_string()),
             },
 
+            // arrays get == and != (element by element) but no ordering, same as bool.
+            // the element types have to be comparable first, so `[1] == ["a"]` is an error
+            // just like `1 == "a"` inside an array would be, instead of quietly being false
+            (Value::Array(a), Value::Array(b)) => match op {
+                Eq | NotEq => {
+                    if !elem_types_comparable(a.elem.as_ref(), b.elem.as_ref()) {
+                        return Err(format!(
+                            "Cannot compare {} and {}.",
+                            value_type_name(&left),
+                            value_type_name(&right)
+                        ));
+                    }
+                    arrays_equal(a, b) == matches!(op, Eq)
+                }
+                _ => {
+                    return Err(
+                        "Arrays have no ordering. They only support '==' and '!='.".to_string()
+                    );
+                }
+            },
+
             _ => {
                 return Err(format!(
                     "Cannot compare {} and {}.",
@@ -375,5 +406,58 @@ impl Interpreter {
         };
 
         Ok(Value::Bool(result))
+    }
+}
+
+/// whether arrays with these element types may be compared with == and !=.
+/// it's the same idea as int vs float at the top level: equal types are fine, int and float
+/// are fine (they compare numerically), and an untyped empty array literal (None) fits anything
+/// since it has no elements to disagree with
+fn elem_types_comparable(a: Option<&Type>, b: Option<&Type>) -> bool {
+    match (a, b) {
+        (None, _) | (_, None) => true,
+        (Some(a), Some(b)) => types_comparable(a, b),
+    }
+}
+
+fn types_comparable(a: &Type, b: &Type) -> bool {
+    match (a, b) {
+        (Type::Int, Type::Float) | (Type::Float, Type::Int) => true,
+        (Type::Array(a), Type::Array(b)) => types_comparable(a, b),
+        _ => a == b,
+    }
+}
+
+// imi v2.0 note: earlier, imi-lang allowed NaN, so this function couldn't shortcircuit when both
+// sides were the same array. an array holding a NaN isn't equal to itself (`NaN == NaN` is always
+// `false`. thank you, IEEE 754), so returning `true` just because both sides share storage would've
+// given a different answer than comparing element by element. but now that NaN is illegal, every
+// value equals itself, and that shortcut is safe.
+/// compares arrays element by element, stopping at the first difference. two arrays sharing the
+/// same storage are equal right away, and arrays of different lengths are unequal right away,
+/// so neither case has to compare the elements one by one.
+fn arrays_equal(a: &ImiArray, b: &ImiArray) -> bool {
+    if std::ptr::eq(a, b) {
+        return true;
+    }
+    if a.items.len() != b.items.len() {
+        return false;
+    }
+    a.items
+        .iter()
+        .zip(&b.items)
+        .all(|(x, y)| values_equal(x, y))
+}
+
+/// == for two values whose types were already checked as comparable
+fn values_equal(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Int(a), Value::Int(b)) => a == b,
+        (Value::Int(a), Value::Float(b)) | (Value::Float(b), Value::Int(a)) => *a as f64 == *b,
+        (Value::Float(a), Value::Float(b)) => a == b,
+        (Value::Str(a), Value::Str(b)) => a == b,
+        (Value::Bool(a), Value::Bool(b)) => a == b,
+        (Value::Array(a), Value::Array(b)) => arrays_equal(a, b),
+        _ => false,
     }
 }
