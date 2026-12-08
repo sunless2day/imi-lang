@@ -218,7 +218,7 @@ var a = 10;
 } // b goes out of scope here, a remains accessible
 
 {
-    a += 15; // a is mutated
+    a += 15; // a is mutated in the inner scope
 }
 
 println("{}", a); // prints 25
@@ -228,7 +228,7 @@ println("{}", a); // prints 25
     println("{}", a); // prints 50
 } // the shadowing declaration goes out of scope here
 
-println("{}", a); // a is accessible again, prints 25
+println("{}", a); // the original a is accessible again, prints 25
 ```
 
 ## Arrays
