@@ -20,7 +20,7 @@ here is a little about imi as a language:
 
 ## Installation
 
-you'll need cargo installed for this, which comes with the [Rust toolchain](https://rust-lang.org/tools/install/).
+you'll need cargo installed for this, which comes with the [Rust toolchain](https://rustup.rs/).
 
 easiest way, straight from the repo:
 
