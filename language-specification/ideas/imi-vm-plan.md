@@ -6,18 +6,19 @@ this is where the design for imi's bytecode virtual machine gets worked out. it'
 
 ## where things stand
 
-| topics                                                 | status                                    | section                                             |
-| ------------------------------------------------------ | ----------------------------------------- | --------------------------------------------------- |
-| bytecode vm replaces the evaluator                     | planned for 3.0                           | [the pipeline](#the-pipeline)                       |
-| stack-based or register-based                          | leaning register, not final               | [stack vs register](#stack-based-vs-register-based) |
-| type errors become static errors                       | planned                                   | [static typing](#static-typing)                     |
-| `parse()` replaced by `parsable` + `parse_*`           | planned (replaces the old `dynamic` idea) | [replacing `parse()`](#replacing-parse)             |
-| `parsable` with a literal kind checked at compile time | planned                                   | [compiling `parsable`](#compiling-parsable)         |
-| `typeof` stays                                         | yes, even though it's mostly obsolete     | [`typeof` in 3.0](#typeof-in-30)                    |
-| old evaluator kept behind a cargo flag                 | yes                                       | [the old evaluator](#the-old-evaluator)             |
-| shape of `Instr`                                       | not settled                               | [open questions](#open-questions)                   |
-| exact static typing rules                              | not settled                               | [open questions](#open-questions)                   |
-| compiling the 2.2 features                             | not settled (the features aren't either)  | [open questions](#open-questions)                   |
+| topics                                                       | status                                    | section                                             |
+| ------------------------------------------------------------ | ----------------------------------------- | --------------------------------------------------- |
+| bytecode vm replaces the evaluator                           | planned for 3.0                           | [the pipeline](#the-pipeline)                       |
+| stack-based or register-based                                | *decided*: register                       | [stack vs register](#stack-based-vs-register-based) |
+| type errors are caught before running, as their own category | planned                                   | [static typing](#static-typing)                     |
+| `parse()` replaced by `parsable` + `parse_*`                 | planned (replaces the old `dynamic` idea) | [replacing `parse()`](#replacing-parse)             |
+| `parsable` with a literal kind checked at compile time       | planned                                   | [compiling `parsable`](#compiling-parsable)         |
+| `typeof` stays                                               | yes, even though it's mostly obsolete     | [`typeof` in 3.0](#typeof-in-30)                    |
+| old evaluator kept behind a cargo flag                       | yes                                       | [the old evaluator](#the-old-evaluator)             |
+| shape of `Instr`                                             | *decided*: 8 bytes                        | [shape of `Instr`](#shape-of-instr)                 |
+| static rules for untyped `[]`                                | *decided*                                 | [exact static rules](#exact-static-rules)           |
+| static rules for int -> float promotion                      | not settled                               | [open questions](#open-questions)                   |
+| compiling the 2.2 features                                   | not settled                               | [open questions](#open-questions)                   |
 
 ## why
 
@@ -26,8 +27,8 @@ three reasons: chasing more performance, actually learning how language developm
 ## expected roadmap for future updates
 
 - **2.0:** what we got today
-- **2.1:** `round`, `floor`, `ceiling`, `truncate`
-- **2.2:** more features (`for` loops, string methods like `split`, ...)
+- **2.1:** `round`, `floor`, `ceiling`, `truncate` and `to_float` (see [the rounding draft](imi-rounding.md))
+- **2.2:** tuples, `()`, structs, `for` loops and string methods like `split` (see [the new types draft](imi-new-types.md))
 - **3.0:** the vm + static type checking
 
 it's 3.0 and not 2.3 / 2.2.1 because moving type errors from runtime to static analysis changes the spec, and some programs that run today won't anymore.
@@ -81,7 +82,7 @@ no recursion and no pointer-chasing, just "read instruction, execute it, next". 
 4: ...after the loop...
 ```
 
-in rust the bytecode can just be a `Vec<Instr>` where `Instr` is an enum, no need for raw bytes. (worth keeping `Instr` small so more of it fits in cache)
+in rust the bytecode can just be a `Vec<Instr>` where `Instr` is an enum, no need for raw bytes. (worth keeping `Instr` small so more of it fits in cache, see [shape of `Instr`](#shape-of-instr))
 
 ## stack-based vs register-based
 
@@ -114,23 +115,42 @@ ADD r2, r0, r3    ; c  = a + r3
 
 register vms usually win because every dispatch has a fixed cost (mostly the `match` jump, which older CPUs especially predicted badly), so fewer instructions = fewer dispatches. "Virtual Machine Showdown: Stack vs Registers" (2005) measured ~47% fewer instructions executed and ~30% faster execution with registers. Lua moved from stack to registers in 5.0 for this reason.
 
-**leaning: register-based.** the resolver already gives every variable a slot and the evaluator reads them as `frame[slot]`, so those slots already are registers. the compiler only has to hand out extra slots for temporaries like `b * 2`. imi has no closures either, which skips a lot of what makes Lua's compiler tricky.
+***decided:* register-based.** the resolver already gives every variable a slot and the evaluator reads them as `frame[slot]`, so those slots already are registers. the compiler only has to hand out extra slots for temporaries like `b * 2`. imi has no closures either, which skips a lot of what makes Lua's compiler tricky.
 
-stack-based is still the easier first build and would still clearly beat the tree-walker. **not decided yet.**
+stack-based would be the easier first build and would still clearly beat the tree-walker, but with the slots already there, most of the work that makes registers harder is done.
+
+**the trap:** an instruction that reads a variable straight from its slot sees whatever is in there *when it runs*, not when the variable's turn came. methods can change an array in the middle of an expression:
+
+```rust
+var a = [5, 6, 2];
+println("{}", a[a.pop()]);   // 2: `a` is read first, so the index applies to the old [5, 6, 2]
+```
+
+if the vm runs the `pop` and then indexes into `a`'s slot, it finds `[5, 6]` and reports an out-of-bounds error instead. `a == [a.pop()]` has the same problem. so when a later part of the expression calls a method on the same variable, the compiler has to copy the variable into a temporary first (copying an array is only an `Rc` bump).
+
+### shape of `Instr`
+
+*decided:* 8 bytes, with `u16` registers and `u32` jump targets. both of the big cases fit exactly: three registers (`ADD_INT r2, r0, r1`), or one register and a jump target (`JUMP_IF_F r2, 4`). constants that don't fit live in a table and are loaded by index.
+
+a `const` assertion on `size_of::<Instr>()` keeps it that way, so a variant that's too big fails the build.
 
 ## static typing
 
 planned: **type errors move from runtime to static analysis.** the current spec rule ("type violations are detected when the relevant statement or expression is evaluated") was a compromise forced by `parse`'s behavior (its return type depends on the text it gets, see [replacing `parse()`](#replacing-parse)), not something the language needs.
 
-imi has no static type checker today, so this is a new pass (probably right after the resolver). once `parse()` is replaced, every expression in imi has a type that's known before the program runs, 100% deterministic, no `dynamic` anywhere. so every type-bound error can be checked and flagged ahead of time, and most of today's runtime errors move to the static section of the spec.
+imi has no static type checker today, so this is a new pass (probably right after the resolver). once `parse()` is replaced, every expression in imi has a type that's known before the program runs, 100% deterministic, no `dynamic` anywhere. so every type-bound error can be checked and flagged ahead of time, and most of today's runtime errors move to a new type errors section of the spec.
 
 a rough version of the future spec rule:
 
-> type errors are static errors.
+> type errors are reported before the program runs, after static errors.
+
+*decided:* they're their own category, so the order becomes lexical, syntax, static, type, runtime. the spec reports a single error per program, and within a category it's the first one in the file. the type checker runs after the resolver, so if both were "static errors", an undeclared function on line 50 would be reported before a wrong type on line 3, which breaks that rule.
 
 side effect: `if false { let x: int = "a"; }` becomes a compile error instead of running fine (today it runs, since the line never executes).
 
 since every type is known, the vm only needs **typed instructions**: `ADD_INT r2, r0, r1` doesn't have to check what `r0` and `r1` are.
+
+one catch: reading an unassigned variable is still a runtime error (`let a: int;`, assigned in only one branch), so there might be nothing in `r0` at all. the compiler knows which variables were declared without an initializer, so only reads of those get an extra "is this assigned?" instruction, and everything else pays nothing.
 
 ### replacing `parse()`
 
@@ -174,7 +194,7 @@ the details:
 - **valid kinds are exactly `"int"`, `"float"` and `"bool"`.** every string already is a string, so `"str"` is invalid, and there's no `parse_array`, so array types are invalid too.
 - **an invalid `kind` is never just `false`**, otherwise a typo like `"itn"` would look exactly like bad user input. written as a literal it's a static error, anything else is checked when the call runs (a runtime error). see [compiling `parsable`](#compiling-parsable).
 - **the accepted text is imi's literal syntax, plus an optional leading `-`** that counts as part of the number, same as today's `parse`: no surrounding whitespace, no leading `+`, no scientific notation, no `.5` or `5.`. `int` must fit in an `int`, `float` must be finite, `bool` is exactly `true` or `false`. `parsable(s, k)` is `true` exactly when the matching `parse_*` would succeed, and both should share the same text helpers so they can never disagree.
-- **argument counts are static errors** (`parsable` takes 2, each `parse_*` takes 1), like every other built-in. argument types (a non-`str` value) are static errors too, since the type checker ships in the same release.
+- **argument counts are static errors** (`parsable` takes 2, each `parse_*` takes 1), like every other built-in. argument types (a non-`str` value) are type errors, also caught before running, since the type checker ships in the same release.
 - **`parse_float` accepts int-shaped text** (decided): `"3"` becomes `3.0`, matching int -> float promotion. so `parsable(line, "float")` alone covers "any number", and with the 2.1 rounding functions `round(parse_float(line))` gives an `int` whether the user typed `3` or `3.5`. rule of thumb: `parse_int` for "whole numbers only", `parse_float` (plus `round` if you need an int) for "any number". side note for the spec: a float can't hold every int past 2^53, so huge whole numbers get rounded (`"9007199254740993"` becomes `9007199254740992.0`), and `"99999999999999999999"` fails `parse_int` but works as a float.
 - **the removed `parse`:** gone for good, no migration help line and no reserved name. nobody uses imi enough to be attached to it, so it's treated as if it never existed: calling `parse` is just a call to an undeclared function, and users are free to name their own functions `parse`.
 
@@ -210,7 +230,7 @@ decided:
 
 `kind` may be a literal or a value only known at runtime, and the compiler can tell which one it got:
 
-- **literal kind** (`parsable(line, "int")`): the compiler validates `"int"` itself, so an invalid literal is a static error, and it emits a dedicated instruction (something like `IS_INT r1, r0`). at runtime there's no string validation and no comparing against the 3 valid kinds, just the "does this text look like an int?" check.
+- **literal kind** (`parsable(line, "int")`): the resolver checks the literal, right next to the argument counts, so an invalid one is a static error. (the compiler can't be the one to report it: it runs after the type checker, so a type error would be reported before a static one.) the compiler then emits a dedicated instruction (something like `IS_INT r1, r0`). at runtime there's no string validation and no comparing against the 3 valid kinds, just the "does this text look like an int?" check.
 - **anything else** (`parsable(line, kind)`): the check is delegated to the vm. a generic instruction compares `kind` against `"int"`, `"float"` and `"bool"` when it runs, and raises a runtime error for anything else.
 - **constant propagation (dropped):** letting a `kind` that's known at compile time but isn't a literal also get the fast path. it wouldn't slow anything down at runtime (it's all compiler work, done once), but it's not worth the complexity:
   - the cheap version (`let kind = "int"; parsable(line, kind)`) almost never shows up, you'd just write the literal.
@@ -222,7 +242,9 @@ the old evaluator doesn't need any of this, a plain string comparison there cost
 
 ### `typeof` in 3.0
 
-with every type known before the program runs, `typeof` is mostly obsolete: its main use was finding out what `parse` returned. it stays anyway, it doesn't hurt and it's still nice to have (debugging, learning the language). the compiler can turn every `typeof(x)` into a constant, and its two runtime errors (`typeof([])` and `typeof()` of a `void` value) become static errors along with the rest.
+with every type known before the program runs, `typeof` is mostly obsolete: its main use was finding out what `parse` returned. it stays anyway, it doesn't hurt and it's still nice to have (debugging, learning the language). the compiler can turn the result of every `typeof(x)` into a constant, and its one runtime error, `typeof([])`, becomes a type error along with the rest. (`typeof()` of a `void` value is already gone by then: 2.2 replaces `void` with `()`, and `typeof(())` is `"()"`.)
+
+only the result is a constant though, the argument still has to run like it does today: `typeof(f())` calls `f`, and `typeof(1 / 0)` or an unassigned `typeof(a)` is still a runtime error. the compiler can only skip an argument that does nothing and can't fail, like a literal.
 
 ### still runtime, no matter what
 
@@ -238,10 +260,11 @@ the type checker only knows types, not values. anything that depends on the actu
 
 plus everything else that will remain as runtime errors, basically any error whose cause is a value and not a type.
 
-### needs exact static rules
+### exact static rules
 
-- untyped empty `[]` literals (the spec already describes most of the behaviour, it just has to move into the type checker)
-- int -> float promotion, including through nested arrays
+**untyped `[]`** (*decided*): today's rules stay, they just move into the type checker. it takes the type of wherever it lands, storing it without a type is an error, and as a temporary it's fine (`len([])`, `[] == [1]`). the only new part is taking an element out of one: `[].pop()`, `[].remove(0)` and `[][0]` have no type at all, and they always fail at runtime anyway, so they become type errors.
+
+**int -> float promotion** (not settled): including through nested arrays, and through the fields of tuples and structs.
 
 ## error locations
 
@@ -257,7 +280,5 @@ going from a tree-walker to bytecode is typically a few times faster. most of th
 
 ## open questions
 
-- **exact shape of `Instr`:** how operands and constants are encoded, and how big an instruction is allowed to be.
-- **exact static typing rules:** untyped `[]` and int -> float promotion.
-- **how the 2.2 features compile:** `for` loops and string methods aren't settled themselves yet.
-- **stack or register:** leaning register (see above), but not final.
+- **exact static typing rules:** int -> float promotion.
+- **how the 2.2 features compile:** how tuples and structs are stored, which instructions read and write their fields, and how `for` loops and string methods compile. pattern assignment needs nothing new, it's just single assignments.

@@ -104,14 +104,17 @@ A `str` can be indexed with an `int`, yielding the single character at that posi
 * The index must be an `int`. A negative or out-of-bounds index is a runtime error.
 * Compound assignment (`s[0] += "x"`) is not supported on a single character — only plain `=` is allowed.
 * The same `[]` syntax indexes into a `str` reached through an array, at any nesting depth: `words[0][1]` reads the second character of the first string.
+* A character is itself a `str`, so reading may index it again: `s[0][0]` is the same character as `s[0]`. Writing may not: in an assignment, only the last index may land on a `str`, so `s[0][0] = "b"` is a runtime error.
 
 ```rust
 let s: str = "cat";
 let c = s[0];        // "c"
+let d = s[0][0];     // "c" too, a character is a str
 
 var t: str = "cat";
 t[0] = "b";          // t is now "bat"
 t[0] += "x";         // ERROR — compound assignment not supported on a character
+t[0][0] = "c";       // ERROR — only the last index of an assignment may land on a str
 
 var words: array[str] = ["cat", "dog"];
 words[0][1] = "u";   // words is now ["cut", "dog"]
@@ -1218,7 +1221,7 @@ Detected during execution, once the relevant expression or statement actually ru
 
 **Strings** (see [String Indexing](#string-indexing) for the exact rules)
 * indexing a string with a negative or out-of-bounds index,
-* indexing into a character — only the last index in a chain may land on a `str`,
+* assigning through an index into a character, such as `s[0][0] = "b"` — in an assignment, only the last index may land on a `str`,
 * assigning something other than a single one-character `str` to a string index,
 * using compound assignment on a string index,
 * calling `push`, `pop` or `remove` on a `str` — arrays have methods, strings don't (any other method name is a [static error](#static-errors)),

@@ -10,38 +10,47 @@ three new things, designed together because they lean on each other:
 
 ## where things stand
 
-| topics                                                 | status            | section                                           |
-| ------------------------------------------------------ | ----------------- | ------------------------------------------------- |
-| tuple syntax `(T1, T2, ...)`, fixed shape, mixed types | *decided*         | [tuple basics](#tuple-basics)                     |
-| tuples matched by shape                                | *decided*         | [matching by shape](#matching-by-shape)           |
-| tuple fields read with `.0`, `.1`, ...                 | *decided*         | [field access](#field-access)                     |
-| comparing different shapes is an error                 | *decided*         | [equality](#equality)                             |
-| no ordering (`<`, `>`) on tuples                       | *decided*         | [equality](#equality)                             |
-| writing fields of `var` tuples                         | *decided*         | [mutability](#mutability)                         |
-| `int` → `float` promotion inside tuples                | *decided*         | [promotion](#promotion)                           |
-| 1-tuples don't exist                                   | *decided*         | [1-tuples](#1-tuples)                             |
-| `typeof` gives the shape, `len` gives the arity        | *decided*         | [small stuff](#small-stuff)                       |
-| destructuring, tuples only, with `_` and nesting       | *decided*         | [destructuring](#destructuring)                   |
-| destructuring in plain assignment `(a, b) = (b, a);`   | *decided*         | [destructuring](#destructuring)                   |
-| compound destructuring `(a, b) += (1, 1);`             | *decided*         | [compound destructuring](#compound-destructuring) |
-| pattern assignment = one assignment after another      | *decided*         | [evaluation order](#evaluation-order)             |
-| rest pattern `..`, once per pattern, anywhere          | *decided*         | [rest pattern](#rest-pattern)                     |
-| `_` is reserved                                        | *decided*         | [the `_` placeholder](#the-_-placeholder)         |
-| `let _ = rhs;` throws a value away                     | *decided*         | [the `_` placeholder](#the-_-placeholder)         |
-| `_` can't be a parameter name                          | *decided*         | [the `_` placeholder](#the-_-placeholder)         |
-| `()` replaces `void` and is a storable value           | *decided*         | [unit](#unit-)                                    |
-| `-> ()` is the same as no arrow                        | *decided*         | [unit](#unit-)                                    |
-| `()` can be ordered (`() < ()` false, `() <= ()` true) | *decided*         | [unit](#unit-)                                    |
-| structs with named fields, C-style                     | *decided*         | [structs](#structs)                               |
-| empty structs allowed                                  | *decided*         | [empty structs](#empty-structs)                   |
-| struct literals need `( )` right before a block        | *decided*         | [structs in conditions](#structs-in-conditions)   |
-| fields can be tuple-typed, but no tuple structs        | *decided*         | [structs](#structs)                               |
-| structs are nominal (the name is the identity)         | *decided*         | [nominal typing](#nominal-typing)                 |
-| struct declarations top-level only, hoisted            | *decided*         | [declaring](#declaring)                           |
-| literal rules (all fields, any order, source order)    | open, leaning yes | [building a struct](#building-a-struct)           |
-| recursive structs (direct or mutual) are an error      | *decided*         | [recursion](#recursion)                           |
-| `len` on structs is an error, printing shows fields    | *decided*         | [struct small stuff](#struct-small-stuff)         |
-| lands in 2.2, checked at compile time in 3.0           | *decided*         | [2.2 vs 3.0](#22-vs-30)                           |
+| topics                                                 | status    | section                                                                         |
+| ------------------------------------------------------ | --------- | ------------------------------------------------------------------------------- |
+| tuple syntax `(T1, T2, ...)`, fixed shape, mixed types | *decided* | [tuple basics](#tuple-basics)                                                   |
+| tuples matched by shape                                | *decided* | [matching by shape](#matching-by-shape)                                         |
+| tuple fields read with `.0`, `.1`, ...                 | *decided* | [field access](#field-access)                                                   |
+| comparing tuples whose fields don't fit is an error    | *decided* | [equality](#equality)                                                           |
+| no ordering (`<`, `>`) on tuples                       | *decided* | [equality](#equality)                                                           |
+| writing fields of `var` tuples                         | *decided* | [mutability](#mutability)                                                       |
+| `int` → `float` promotion inside tuples                | *decided* | [promotion](#promotion)                                                         |
+| 1-tuples don't exist                                   | *decided* | [1-tuples](#1-tuples)                                                           |
+| `typeof` gives the shape, `len` gives the arity        | *decided* | [small stuff](#small-stuff)                                                     |
+| destructuring, tuples only, with `_` and nesting       | *decided* | [destructuring](#destructuring)                                                 |
+| destructuring in plain assignment `(a, b) = (b, a);`   | *decided* | [destructuring](#destructuring)                                                 |
+| compound destructuring `(a, b) += (1, 1);`             | *decided* | [compound destructuring](#compound-destructuring)                               |
+| type annotation on a whole pattern                     | *decided* | [pattern rules](#pattern-rules)                                                 |
+| patterns need at least one comma                       | *decided* | [pattern rules](#pattern-rules)                                                 |
+| declaring without a value `let (a, b): (int, int);`    | *decided* | [pattern rules](#pattern-rules)                                                 |
+| the same plain name twice in a pattern is an error     | *decided* | [pattern rules](#pattern-rules)                                                 |
+| assignment patterns can target `arr[0]`, `t.1`, ...    | *decided* | [pattern rules](#pattern-rules)                                                 |
+| pattern assignment = one assignment after another      | *decided* | [evaluation order](#evaluation-order)                                           |
+| rest pattern `..`, once per pattern, anywhere          | *decided* | [rest pattern](#rest-pattern)                                                   |
+| `_` is reserved                                        | *decided* | [the `_` placeholder](#the-_-placeholder)                                       |
+| `let _ = rhs;` throws a value away                     | *decided* | [the `_` placeholder](#the-_-placeholder)                                       |
+| `_` can't be a parameter name                          | *decided* | [the `_` placeholder](#the-_-placeholder)                                       |
+| `()` replaces `void` and is a storable value           | *decided* | [unit](#unit-)                                                                  |
+| `-> ()` is the same as no arrow                        | *decided* | [unit](#unit-)                                                                  |
+| `()` can be ordered (`() < ()` false, `() <= ()` true) | *decided* | [unit](#unit-)                                                                  |
+| structs with named fields, C-style                     | *decided* | [structs](#structs)                                                             |
+| empty structs allowed                                  | *decided* | [empty structs](#empty-structs)                                                 |
+| struct literals need `( )` right before a block        | *decided* | [structs in conditions](#structs-in-conditions)                                 |
+| fields can be tuple-typed, but no tuple structs        | *decided* | [structs](#structs)                                                             |
+| structs are nominal (the name is the identity)         | *decided* | [nominal typing](#nominal-typing)                                               |
+| struct declarations top-level only, hoisted            | *decided* | [declaring](#declaring)                                                         |
+| literal rules (all fields, any order, source order)    | *decided* | [building a struct](#building-a-struct)                                         |
+| no ordering on structs, empty ones included            | *decided* | [empty structs](#empty-structs)                                                 |
+| equality, mutability, promotion work like tuples       | *decided* | [struct equality, mutability, promotion](#struct-equality-mutability-promotion) |
+| recursive structs (direct or mutual) are an error      | *decided* | [recursion](#recursion)                                                         |
+| `len` on structs is an error, printing shows fields    | *decided* | [struct small stuff](#struct-small-stuff)                                       |
+| `for x in xs` and `for i in 0..n`                      | *decided* | [`for` loops](#for-loops)                                                       |
+| `split` and friends are methods                        | *decided* | [string methods](#string-methods)                                               |
+| lands in 2.2, checked at compile time in 3.0           | *decided* | [2.2 vs 3.0](#22-vs-30)                                                         |
 
 ---
 
@@ -94,7 +103,7 @@ using `.` and not `[]` actually makes more sense. `[]` takes any expression (`ar
 
 ## destructuring
 
-*decided:* only tuples can be destructured (structs can't). the pattern on the left must have exactly the same shape as the tuple on the right, field count included, otherwise it's an error. the only exception is the [rest pattern](#rest-pattern) `..`.
+*decided:* only tuples can be destructured (structs can't). the pattern on the left must have as many fields as the tuple on the right (nested patterns included), otherwise it's an error. the only exception is the [rest pattern](#rest-pattern) `..`.
 
 ```rust
 let (lo, hi) = min_max(nums);
@@ -119,8 +128,19 @@ var b = 2;
 ```
 
 - the right side is evaluated completely first, then the values are assigned left to right. that's what makes the swap work (the exact order is in [evaluation order](#evaluation-order)).
-- every target has to be assignable, so a `let` variable in there is an error, same as `x = ...` on a `let`.
+- every target has to be assignable, so a `let` variable that already has a value is an error, same as `x = ...` on a `let`. one that doesn't have a value yet is fine.
+- the same plain name twice is an error here too (see [pattern rules](#pattern-rules)).
 - like every assignment it's a statement, so `let t = ((a, b) = (1, 2));` is still a syntax error.
+
+### pattern rules
+
+*decided:*
+
+- **a pattern needs at least one comma.** that one rule throws out `let () = ...`, `let (a) = ...` and `let (..) = ...`, which are all useless. (`let _ = ...` isn't a tuple pattern, see [the `_` placeholder](#the-_-placeholder). and `(a) = 5;` is still a plain assignment with parentheses around the name, same as today.)
+- **a `let` or `var` pattern without an initializer needs a type**, same as a single name: `let (a, b): (int, int);` is short for `let a: int; let b: int;`. the pattern has to fit the type, and `_` and `..` declare nothing.
+- **the whole pattern can have a type annotation**, which is handy for promotion: `let (a, b): (int, float) = (1, 2);`. it's the type of the whole tuple, so with a `..` the skipped fields are written out too.
+- **the same plain name twice is an error**, in declarations, `=` and compound assignments, nested patterns included: `let (a, a) = ...`, `(a, a) = ...`, `(a, (b, a)) += ...`. it's always a mistake and visible in the source. (rust rejects the `let` one but allows `(a, a) = (1, 2);`, where the last one wins)
+- **the targets of an assignment** can be anything that can go on the left of a plain `=`, like `(arr[0], t.1) = (5, 6);`. in a `let`/`var` pattern it's only names, since those declare something.
 
 ### compound destructuring
 
@@ -136,11 +156,11 @@ var s = "hi";
 (a, ..) *= (2, "x", true);   // .. works too, a is doubled
 ```
 
-- same shape rules as plain destructuring: the pattern has to match the tuple exactly, apart from `..`.
+- same rules as plain destructuring: the field counts have to match, apart from `..`.
 - every pair is checked on its own, with the normal rules for that operator (promotion included). `(a, s) += ("x", 1)` is an error at the first pair.
-- every target has to be assignable, and the same plain name twice (`(a, a) += ...`) is an error, like in `let` patterns.
+- every target has to be assignable, and the same plain name twice (`(a, a) += ...`) is an error, like in every pattern.
 - it does **not** give tuples operators. `t += (1, 1)` on a whole tuple and `(a, b) + (1, 1)` as an expression are still errors. the pattern form is a statement that's just shorthand for several assignments.
-- if a pair fails halfway through, the targets before it have already been updated. in 2.2 that's a runtime error that ends the program anyway, and in 3.0 it's caught before anything runs.
+- if a pair fails halfway through, the targets before it have already been updated. that's a runtime error that ends the program, so nobody ever sees the half-updated state. 3.0 catches the wrong types before anything runs, but a pair can also fail because of its value (overflow, division by zero, an index out of bounds), and that stays a runtime error.
 
 ### evaluation order
 
@@ -155,6 +175,8 @@ t0 op= tmp.0;
 t1 op= tmp.1;
 ```
 
+the one exception is the same plain name twice, which is an error instead of "last write wins" (see [pattern rules](#pattern-rules)). `arr[0]` twice is fine, since nobody can tell in general whether two indices are the same.
+
 so each target (index expressions included) is only evaluated when its turn comes, after the targets before it have been assigned. every single step then follows the normal rules for that assignment.
 
 ```rust
@@ -165,7 +187,7 @@ var arr = [0, 0, 0];
 (arr[0], arr[0]) = (1, 2);    // last write wins, arr[0] is 2
 ```
 
-why: one rule for every assignment, aliasing needs no special case (it falls out of the order), and it's what rust and python do. the other options were evaluating every target first and then writing (go does this, but then `(arr[0], arr[0]) += (1, 2)` loses the `+1`), or making aliased targets an error (which can't ever be checked at compile time, since indices are runtime values). the cost is that `(i, arr[i])` sees the new `i`, which can surprise people.
+why: one rule for every assignment, aliasing needs no special case (it falls out of the order), and it's what rust and python do for `=` (neither of them has the compound form). the other options were evaluating every target first and then writing (go does this, but then `(arr[0], arr[0]) += (1, 2)` loses the `+1`), or making aliased targets an error (which can't ever be checked at compile time, since indices are runtime values). the cost is that `(i, arr[i])` sees the new `i`, which can surprise people.
 
 note: this is a different order from a single indexed assignment. `a[i()] = v();` evaluates the index first and then the value, but in `(a[i()], b) = (v(), w());` the whole right side runs first, so `v` and `w` are called before `i`.
 
@@ -186,20 +208,18 @@ let (a, b, c, ..) = (1, 2);              // ERROR, 3 named fields but the tuple 
 - works in assignment and nested patterns too: `(a, ..) = t;`, `let ((x, ..), y) = ...`. each nested pattern gets its own single `..`.
 - the skipped fields can't be given a name (rust only has `rest @ ..` in slice patterns, not tuple ones).
 
-### open destructuring questions
-
-- can the targets of an assignment be more than plain names, like `(arr[0], t.1) = (5, 6);`? leaning yes: anything that can go on the left of a plain `=` can go in the pattern.
-- can a whole pattern carry a type annotation, `let (a, b): (int, float) = (1, 2);`? leaning yes, it's handy for promotion.
-- `for` loops are also in 2.2 and their syntax isn't settled. something like `for (i, x) in ...` would reuse the same pattern syntax, so the two should be designed together.
-
 ## equality
 
-*decided:* comparing two tuples with different shapes is an error (a compile error in 3.0). comparing two things that can never be equal is almost always a bug, and imi already makes `1 == "a"` and `[1] == ["a"]` errors. same shape with different values is just `false`.
+*decided:* two tuples can be compared when they have the same number of fields, and every field can be compared with the one it's paired with (the same type, or `int` against `float`, all the way down). anything else is an error (a compile error in 3.0). comparing two things that can never be equal is almost always a bug, and imi already makes `1 == "a"` and `[1] == ["a"]` errors. fields that fit but hold different values are just `false`.
+
+like with arrays, the types decide this and not the values, so `(1, "a") == (2, 3)` is an error even though the first fields are already different.
 
 ```rust
 (1, "a") == (1, "a")     // true
 (1, "a") == (2, "a")     // false
-(1, "a") == (1, 2, 3)    // ERROR, different shapes
+(1, 2) == (1.0, 2)       // true, int and float compare numerically
+(1, "a") == (1, 2, 3)    // ERROR, 2 fields against 3
+(1, "a") == (1, 2)       // ERROR, a str and an int can't be compared
 ```
 
 *decided:* no ordering. `(1, 9) < (2, 0)` is an error. rust orders tuples left to right, but then every field would need a type that can be ordered against the matching field on the other side, and arrays have no ordering either. it can always be added later, but removing it can't.
@@ -229,11 +249,19 @@ let t: (float, str) = (1, "a");   // 1 becomes 1.0
 (1, 2) == (1.0, 2)                // true, compared numerically
 ```
 
+fields never promote each other, `(1, 2.5)` is just an `(int, float)`. but in an array of tuples, the same position has to end up with the same type in every element, so promotion happens per position:
+
+```rust
+[(1, 2.5), (3, 4.5)]    // array[(int, float)], nothing to promote
+[(1, 2.5), (3, 4)]      // array[(int, float)], the 4 becomes 4.0
+[(1, "a"), (2.5, "b")]  // array[(float, str)], the 1 becomes 1.0
+```
+
 related: an untyped `[]` inside a tuple can't be inferred, same as `[[], []]` today. `let t = (1, []);` is an error, `let t: (int, array[int]) = (1, []);` is fine.
 
 ## 1-tuples
 
-*decided:* there are no 1-tuples, they're useless. `(x)` stays plain parentheses around an expression, and `(x,)` is a syntax error (trailing comma). in a type, `(int)` is an error too (leaning), since it would only look like a 1-tuple.
+*decided:* there are no 1-tuples, they're useless. `(x)` stays plain parentheses around an expression, and `(x,)` is a syntax error (trailing comma). in a type, `(int)` is an error too, since it would only look like a 1-tuple.
 
 ## small stuff
 
@@ -241,9 +269,6 @@ related: an untyped `[]` inside a tuple can't be inferred, same as `[[], []]` to
 
 - **`typeof`** returns the shape in type syntax: `typeof((1, [true]))` is `"(int, array[bool])"`.
 - **`len(t)`** returns the number of fields: `len((1, "a", 2.0))` is `3`.
-
-leaning:
-
 - **printing** works like arrays, with `(` `)` instead of `[` `]` and strings without quotes: `println("{}", (1, "a"));` prints `(1, a)`.
 - **iterating:** tuples can't be looped over, since the fields have different types. that's what arrays are for.
 
@@ -270,11 +295,11 @@ len(nothing)                       // 0, it's the 0-tuple
 
 *decided:* `()` can be ordered, like in rust. it only has one value, so it's always equal to itself: `<` and `>` give `false`, `<=` and `>=` give `true`. this is the one exception to "tuples have no ordering". `()` is special anyway (it's built in, every function without `->` returns it, and it replaces `void`), and with no fields there's nothing to type-check. comparing `()` with anything that isn't `()` is still an error.
 
-- a function without a `->` returns `()`. so do `print`, `println`, `sleep` and `fwrite`. `exit` still never returns at all.
+- a function without a `->` returns `()`. so do `print`, `println`, `sleep`, `fwrite` and the `.push()` method. `exit` still never returns at all.
 - writing `-> ()` means exactly the same as leaving the arrow off.
-- in such a function, both `return;` and `return ();` are allowed, and so is `return f();` when `f` also returns `()`. right now `return <value>;` in a function without `->` is a static error. that rule becomes "the value has to be `()`", which is a runtime check in 2.2 and a static one in 3.0.
+- in such a function, both `return;` and `return ();` are allowed, and so is `return f();` when `f` also returns `()`. right now `return <value>;` in a function without `->` is a static error. that rule becomes "the value has to be `()`". when the source already shows it can't be (`return 5;`, `return a + b;`, a call to a function with another return type), it stays a static error, so 2.2 doesn't get worse at catching what 2.0 already catches. only when the source can't tell (`return x;`, `return t.0;`) it's a runtime check in 2.2, and a static one in 3.0.
 - a function with a real return type (`-> int`) still errors when it reaches its end without returning, same as now.
-- `void` was never something you could write in imi source, only a word in the spec, so nothing breaks. using the result of a void call simply stops being an error. the spec mentions `void` at lines 740, 821, 968, 1209 and 1234 (as of 2.0), and those need rewriting.
+- `void` was never something you could write in imi source, only a word in the spec, so nothing breaks. using the result of a void call simply stops being an error. these parts of the spec need rewriting: Functions (`void` and the `return` rules), the intro of Built-ins, `typeof`, `.push` in Methods ("produces no usable value"), the `return` rule in Static Errors, and the two `void` entries in Runtime Errors.
 
 ---
 
@@ -299,7 +324,7 @@ struct Player {
 
 maybe in 3.0: allowing structs (and functions) to be declared inside blocks. it can't affect performance, since names are all resolved at compile time, and it wouldn't break anything, since it only allows more programs.
 
-leaning:
+*decided:*
 
 - struct names live in their own namespace, next to the function and variable namespaces. a type position (`let p: Player`) or a literal (`Player { ... }`) always means the struct.
 - two structs with the same name, or the same field twice in one struct, are errors.
@@ -321,10 +346,11 @@ println("{}", p.name);     // isma
 println("{}", p.pos.1);    // 0
 ```
 
-leaning:
+*decided:*
 
 - every field has to be given exactly once. a missing field, an extra field, or the same field twice is an error. there are no default values.
 - fields can be given in any order, but they're evaluated in the order they're written in the literal.
+- a trailing comma after the last field is a syntax error, like in every other list.
 - no field shorthand (`Player { name, score }`) for now. the condition rule below would allow adding it later.
 
 ## empty structs
@@ -344,7 +370,7 @@ Confirmed {} == Confirmed {}    // true
 
 these get a lot more useful if imi ever gets enums ("one of several states"), but they're fine on their own too.
 
-**open, leaning error:** ordering. `Idle {} <= Idle {}` would make as much sense as `() <= ()`, but empty structs are user-defined structs, not a built-in, so they follow the struct rule: no ordering.
+*decided:* no ordering either. `Idle {} <= Idle {}` would make as much sense as `() <= ()`, but empty structs are user-defined structs, not a built-in, so they follow the struct rule: no ordering.
 
 ## structs in conditions
 
@@ -353,12 +379,14 @@ these get a lot more useful if imi ever gets enums ("one of several states"), bu
 ```rust
 let s = Idle {};                            // fine
 if state == (Idle {}) { ... }               // fine
-if state == Idle {} { ... }                 // ERROR
+if state == Idle {} { ... }                 // ERROR, Idle is read as a variable here
 if is_idle(Idle {}) { ... }                 // fine, it's already inside the call's ( )
 while pts[0] == (Point { x: 0.0, y: 0.0 }) { ... }
 ```
 
-why: conditions don't need parentheses in imi, and `if done {}` (an empty block) is already valid. so in `if state == Idle {} {`, the parser can't tell whether `{}` is an empty `Idle` or the `if`'s body. anywhere else, `Name {` can only start a struct literal, since no other valid code has an identifier followed directly by `{`.
+why: conditions don't need parentheses in imi, and `if done {}` (an empty block) is already valid. so in `if state == Idle {} {`, the parser can't tell whether `{}` is an empty `Idle` or the `if`'s body. anywhere else an expression can go, `Name {` can only start a struct literal. (`struct Name {` and `fn f() -> Name {` look similar, but the parser expects a name or a type there, not an expression.)
+
+careful: `if state == Idle {} { ... }` isn't a syntax error on its own. it parses as an `if` with an empty body that compares `state` to a *variable* called `Idle`, followed by a bare block. most of the time the resolver catches it, since there's no such variable. but if there is one, the program runs, and that block runs every time. that can't be an error (it's valid code), but when an undeclared variable has the same name as a struct, the error should come with a help line that says to wrap the literal in `( )`.
 
 the restriction stops applying inside any `()`, `[]` or call arguments, because the block can't start until those close.
 
@@ -379,7 +407,7 @@ that's the whole point of naming a type. it's also what makes empty structs usef
 
 ## struct equality, mutability, promotion
 
-leaning, all following tuples:
+*decided*, all following tuples:
 
 - two values of the same struct are compared field by field. different structs is an error (see above). no ordering.
 - a `var` struct lets you write fields (`p.score += 1;`, `p.inventory.push("map");`), a `let` struct is fully frozen. writing a field never changes the struct's type.
@@ -419,10 +447,10 @@ how I think it could be checked: building a graph where every struct points to t
 
 how it's reported:
 
-- the error names the path, like `A.b -> B.a -> A`.
-- every cycle is reported once, not once per struct in it.
-- a struct that only *contains* a recursive one (`struct D { a: A }`) gets no error of its own. it can't be built either, but fixing the cycle fixes it too, so the extra error would just be noise.
-- unknown struct names in field types are checked first, so the cycle check only ever sees real structs.
+- the error names the path, like `A.b -> B.a -> A`, starting at the struct of the cycle that's declared first.
+- a program reports at most one error (the spec says so), so if there are several cycles, only the first one in the file gets reported.
+- a struct that only *contains* a recursive one (`struct D { a: A }`) is never the one that gets blamed, even if it comes first in the file. it can't be built either, but fixing the cycle fixes it too.
+- unknown struct names in field types are checked first, so the cycle check only ever sees real structs. that makes it an exception to "the first error in the file wins", like duplicate function names already are, so the spec has to say it.
 
 if imi ever gets enums or an `Option` (probably won't), those would break the chain too (they have a case without the struct in it), so the rule would become "through an array or anything with an empty case".
 
@@ -431,10 +459,7 @@ if imi ever gets enums or an `Option` (probably won't), those would break the ch
 *decided:*
 
 - **`len(p)`**: error. unlike a tuple's arity, a struct's field count isn't something you'd ask for. (if it ever existed, it would just return the number of fields.)
-- **printing**: every field with its value, rust's debug style: `Player { name: isma, score: 0, pos: (0, 0), inventory: [] }`, and `Confirmed {}` for an empty struct.
-
-leaning:
-
+- **printing**: every field with its value, rust's debug style: `Player { name: isma, score: 0, pos: (0, 0), inventory: [] }`, and `Confirmed {}` for an empty struct. the fields always come in the order the struct declares them, not the order the literal used, so two equal values print the same.
 - **`typeof(p)`**: `"Player"`, the struct's name.
 
 ---
@@ -453,9 +478,45 @@ println("{}", _);              // ERROR, _ can't be read
 
 why it has to be special: imi allows redeclaring a name in the same scope. if `_` were a normal name, `let (_, _, msg)` would quietly bind `_` twice. then `let (a, a) = ...` couldn't be an error either.
 
-technically this breaks code that uses `_` as a variable name, but 2.2 already adds new reserved words (`struct`, and `for` with the loops), and no imi program in the repo uses `_` as a name.
+technically this breaks code that uses `_` as a variable name, but 2.2 already adds new reserved words (`struct`, plus `for` and `in` with the loops), and no imi program in the repo uses `_` as a name.
 
 *decided:* `_` can't be a parameter name, so `fn launch(_: Confirmed)` is an error. parameters aren't patterns in imi, and allowing it would just add special cases (`fn f(_: int, _: int)` would have to dodge the duplicate parameter rule) for no real gain. rust needs it for trait methods, closures and unused-variable warnings, and imi has none of those. a parameter that's never read can just have a normal name, like `token: Confirmed`. if imi ever gets function values, this could be allowed later without breaking anything.
+
+---
+
+# other 2.2 features
+
+not types, but they have to fit together with the stuff above.
+
+## `for` loops
+
+*decided:*
+
+```rust
+for x in xs { ... }                  // every element of an array
+for i in 0..n { ... }                // 0, 1, ..., n - 1
+for (name, score) in players { ... } // players is an array[(str, int)]
+```
+
+- the end of a range is excluded, same as in `strslice`.
+- ranges only exist in the header of a `for`. they aren't values, so `let r = 0..10;` is a syntax error.
+- a pattern always takes the *element* apart. it never means "index and element": for an array of tuples, `for (i, x) in xs` could be read both ways. if you need the index, loop over `0..len(xs)`.
+- a struct literal in the header needs `( )` around it, see [structs in conditions](#structs-in-conditions).
+- `for` and `in` become reserved words.
+
+leaning:
+
+- the thing being looped over is evaluated once, before the first iteration. changing the array inside the loop doesn't change what gets looped over, which is just value semantics.
+- the loop variables are new in every iteration and can't be reassigned, like a `let`.
+- a `str` can be looped over too, one character at a time.
+- a range that starts at or after its end runs zero times.
+
+## string methods
+
+*decided:* `split` and whatever comes with it are methods (`line.split(",")`), not built-in functions. a new built-in function reserves its name, which breaks programs that already use it, and a method doesn't.
+
+- methods that don't change anything have to work on `let` variables too. today calling any method on a variable needs a `var`, because `push`, `pop` and `remove` all change the array.
+- which methods there are, and what exactly `split` does with an empty separator, isn't settled.
 
 ---
 
@@ -463,17 +524,19 @@ technically this breaks code that uses `_` as a variable name, but 2.2 already a
 
 *decided:* all of this lands in 2.2 along with the other planned features. in 2.2 the shape and type checks happen at runtime, like everything else in 2.x. in 3.0, once type checking is static, they become compile-time errors and cost nothing at runtime. the syntax and meaning don't change between the two, only *when* errors get reported.
 
-some checks only depend on what's written in the source, so they can be static errors already in 2.2 (the resolver could do them): an unknown struct name, a missing or extra field in a literal, the same name twice in a pattern, reading `_`, and a recursive struct (direct or mutual).
+some checks only depend on what's written in the source, so they can be static errors already in 2.2 (the resolver could do them): an unknown struct name, a missing or extra field in a literal, the same name twice in a pattern, a pattern that doesn't fit its type annotation (like `let (a, b): (int, int, int);`), reading `_`, and a recursive struct (direct or mutual).
 
 ## implementation notes
 
 just so they don't get lost:
 
 - `t.0.1` is a lexer trap: `0.1` gets lexed as one float. rust hit the exact same thing. simplest fix in a hand-written lexer: if the last token was a `.`, read only the digits and don't take the fraction.
+- `t.0.1` is a parser trap too: `parse_postfix` has a check for unfinished floats like `1.` (an int, then a `.`, then no name). with the lexer fixed, the `0.` in `t.0.1` looks exactly like that, so the check has to skip ints that are a tuple field.
+- `build_array` turns *every* int into a float as soon as there's a float anywhere in the literal. fine for arrays, wrong for tuples: `[(1, 2.5)]` would become an `array[(float, float)]`. it has to work out the type per position instead (see [promotion](#promotion)).
 - `.` is currently method-call only in the parser. after this: `.` followed by a number is a tuple field, `.name(` is a method call, and `.name` without a `(` is a struct field. no clash, since method names can't start with a digit and functions aren't values.
 - `()` as an expression needs its own case where the parser handles `(`. today empty parentheses are a syntax error.
 - the struct literal rule is one flag in the parser: "struct literals are not allowed here". it gets set while parsing an `if`/`while` condition, cleared when entering `(`, `[` or call arguments, and restored when leaving them.
 - `(a, b) = ...` starts like an expression statement. parse the left side as an expression, and if a `=` (or a compound operator) follows, turn it into a pattern (and error if it isn't a valid one).
 - pattern assignment is pure desugaring: one hidden temp for the right side, then ordinary single assignments. the 3.0 VM doesn't need a new instruction for it.
-- new reserved words: `struct` and `_`. new token: `..`.
-- if `for` ever gets ranges like `0..10`, the lexer has to make sure `0..` isn't read as the start of a float. that can't happen in patterns, since a number never comes right before `..` there.
+- new reserved words: `struct`, `for`, `in` and `_`. new token: `..`.
+- `0..10` needs nothing special in the lexer: a `.` only starts a fraction if a digit comes right after it, so `0..` is already an int followed by dots.
